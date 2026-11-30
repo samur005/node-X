@@ -194,3 +194,11 @@ func TestRequestJSONReadsNestedObfuscation(t *testing.T) {
 		t.Errorf("config must marshal obfuscation nested: %s", enc)
 	}
 }
+
+func TestStatusJSONCarriesTraffic(t *testing.T) {
+	st := Status{Running: true, Iface: IfaceName, Egress: "sidecar-nat", Traffic: []PeerTraffic{{PublicKey: placeholderKey(0x22), RxBytes: 5, TxBytes: 7, LastHandshake: 1}}}
+	raw, _ := json.Marshal(st)
+	if !strings.Contains(string(raw), `"traffic":[{"publicKey":"`+placeholderKey(0x22)+`","rxBytes":5,"txBytes":7,"lastHandshake":1}]`) {
+		t.Fatalf("traffic not in status JSON: %s", raw)
+	}
+}

@@ -1,4 +1,4 @@
-import type { IAwgSidecarConfig, IAwgSidecarStatus } from './awg.types';
+import type { IAwgPeerTraffic, IAwgSidecarConfig, IAwgSidecarStatus } from './awg.types';
 
 import { ChildProcess, spawn } from 'node:child_process';
 import { accessSync, constants as fsConstants, promises as fs } from 'node:fs';
@@ -7,7 +7,7 @@ import process from 'node:process';
 
 import { Injectable, Logger, OnApplicationShutdown } from '@nestjs/common';
 
-import { sanitizeAwgSyncRequest } from './awg.types';
+import { sanitizeAwgSyncRequest, sanitizeAwgTraffic } from './awg.types';
 
 export const DEFAULT_AWG_BIN = '/usr/local/bin/awg';
 export const DEFAULT_AWG_CONFIG_DIR = '/var/lib/remnawave/awg';
@@ -78,6 +78,15 @@ export class AwgSupervisorService implements OnApplicationShutdown {
             error: this.lastError || file?.error || undefined,
             lastExit: !running && this.lastExit ? this.lastExit : undefined,
         };
+    }
+
+    /** Per-peer counters from the sidecar's status.json (empty when not running). */
+    public async traffic(): Promise<IAwgPeerTraffic[]> {
+        if (!this.isRunning()) {
+            return [];
+        }
+        const file = (await this.readStatusFile()) as { traffic?: unknown } | null;
+        return sanitizeAwgTraffic(file?.traffic);
     }
 
     public async reconcile(config: IAwgSidecarConfig): Promise<{ error: string | null }> {

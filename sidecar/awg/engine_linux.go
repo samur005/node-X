@@ -346,6 +346,12 @@ func (s *Server) Status() Status {
 		if ps.LastHandshake > 0 && now-ps.LastHandshake < 180 {
 			st.Online++
 		}
+		st.Traffic = append(st.Traffic, PeerTraffic{
+			PublicKey:     ps.PublicKey,
+			RxBytes:       ps.Rx,
+			TxBytes:       ps.Tx,
+			LastHandshake: ps.LastHandshake,
+		})
 	}
 	return st
 }

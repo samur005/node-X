@@ -19,6 +19,12 @@ export class AwgController {
         return { response };
     }
 
+    @Get(AWG_ROUTES.TRAFFIC)
+    public async traffic() {
+        const response = await this.awgService.traffic();
+        return { response };
+    }
+
     @Get(AWG_ROUTES.STATUS)
     public async status() {
         const response = await this.awgService.status();

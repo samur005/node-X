@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { sanitizeAwgSyncRequest } from './awg.types';
+import { sanitizeAwgSyncRequest, sanitizeAwgTraffic } from './awg.types';
 
 const PLACEHOLDER_SERVER = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=';
 const PLACEHOLDER_PEER_PUB = 'IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI=';
@@ -59,5 +59,25 @@ describe('sanitizeAwgSyncRequest', () => {
         assert.equal(sanitized.enabled, false);
         assert.equal(sanitized.instance, null);
         assert.deepEqual(sanitized.peers, []);
+    });
+});
+
+describe('sanitizeAwgTraffic', () => {
+    it('keeps well-formed counters and drops junk', () => {
+        const rows = sanitizeAwgTraffic([
+            { publicKey: PLACEHOLDER_PEER_PUB, rxBytes: 10, txBytes: 20, lastHandshake: 1700000000 },
+            { publicKey: '', rxBytes: 1, txBytes: 1 },
+            { rxBytes: 5 },
+            null,
+            { publicKey: 'x', rxBytes: -3, txBytes: 'a' },
+        ]);
+        assert.deepEqual(rows, [
+            { publicKey: PLACEHOLDER_PEER_PUB, rxBytes: 10, txBytes: 20, lastHandshake: 1700000000 },
+            { publicKey: 'x', rxBytes: 0, txBytes: 0, lastHandshake: 0 },
+        ]);
+    });
+
+    it('returns an empty list for a status file without traffic', () => {
+        assert.deepEqual(sanitizeAwgTraffic(undefined), []);
     });
 });

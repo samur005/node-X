@@ -24,6 +24,20 @@ type Status struct {
 	Version   string `json:"version,omitempty"`
 	Egress    string `json:"egress"`
 	Error     string `json:"error,omitempty"`
+	// Traffic is the cumulative engine counters per peer since the device came
+	// up. The node agent serves it on GET /node/awg/traffic; the panel diffs it
+	// against the previous value per (peer, node).
+	Traffic []PeerTraffic `json:"traffic,omitempty"`
+}
+
+// PeerTraffic is one peer's counters. Rx is what the server received from the
+// client (client upload), Tx what it sent (client download).
+type PeerTraffic struct {
+	PublicKey string `json:"publicKey"`
+	RxBytes   int64  `json:"rxBytes"`
+	TxBytes   int64  `json:"txBytes"`
+	// LastHandshake is unix seconds, 0 = never.
+	LastHandshake int64 `json:"lastHandshake"`
 }
 
 // PeerStat is the engine's counters for one peer. Not exposed in v1 status

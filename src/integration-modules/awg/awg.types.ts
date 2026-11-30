@@ -55,6 +55,39 @@ export interface IAwgSidecarConfig {
     configDir?: string;
 }
 
+export interface IAwgPeerTraffic {
+    publicKey: string;
+    rxBytes: number;
+    txBytes: number;
+    lastHandshake: number;
+}
+
+/** Keep only well-formed, non-negative counters from status.json. */
+export function sanitizeAwgTraffic(input: unknown): IAwgPeerTraffic[] {
+    if (!Array.isArray(input)) {
+        return [];
+    }
+    const num = (value: unknown): number =>
+        typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+    const out: IAwgPeerTraffic[] = [];
+    for (const item of input) {
+        if (!item || typeof item !== 'object') {
+            continue;
+        }
+        const row = item as Record<string, unknown>;
+        if (typeof row.publicKey !== 'string' || row.publicKey === '') {
+            continue;
+        }
+        out.push({
+            publicKey: row.publicKey,
+            rxBytes: num(row.rxBytes),
+            txBytes: num(row.txBytes),
+            lastHandshake: num(row.lastHandshake),
+        });
+    }
+    return out;
+}
+
 export interface IAwgSidecarStatus {
     supported: boolean;
     enabled: boolean;

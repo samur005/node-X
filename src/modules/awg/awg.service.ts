@@ -19,6 +19,10 @@ export class AwgService {
         };
     }
 
+    public async traffic() {
+        return { peers: await this.supervisor.traffic() };
+    }
+
     public async status() {
         return this.supervisor.status();
     }
