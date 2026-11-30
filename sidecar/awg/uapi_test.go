@@ -162,3 +162,35 @@ func TestRequestJSONIgnoresClientPrivateKey(t *testing.T) {
 		t.Errorf("client private key leaked into the peer struct: %s", enc)
 	}
 }
+
+// The panel (backend-X awg-node.contract.ts) and the node agent
+// (libs/contract/commands/awg/sync.command.ts) nest the AmneziaWG parameters
+// under instance.obfuscation. A flattened Go struct silently dropped them.
+func TestRequestJSONReadsNestedObfuscation(t *testing.T) {
+	raw := []byte(`{"enabled":true,"instance":{"listenPort":51820,"listen":"::","privateKey":"` + placeholderKey(0x11) +
+		`","publicKey":"` + placeholderKey(0x12) + `","subnet":"10.8.1.0/24","mtu":0,"dns":"1.1.1.1, 8.8.8.8","keepalive":25,` +
+		`"allowedIps":"0.0.0.0/0, ::/0","endpoint":"","version":"2.0","obfuscation":{"jc":4,"jmin":40,"jmax":90,"s1":20,"s2":30,` +
+		`"s3":15,"s4":16,"h1":"100000-100100","h2":"700000000-700000100","h3":"1300000000-1300000100","h4":"2000000000-2000000100","i1":"<r 64>"}},` +
+		`"peers":[{"publicKey":"` + placeholderKey(0x22) + `","presharedKey":"` + placeholderKey(0x23) + `","address":"10.8.1.2","enabled":true}]}`)
+	var req Request
+	if err := json.Unmarshal(raw, &req); err != nil {
+		t.Fatal(err)
+	}
+	if req.Instance == nil {
+		t.Fatal("instance missing")
+	}
+	c := *req.Instance
+	if c.Jc != 4 || c.Jmin != 40 || c.Jmax != 90 || c.S1 != 20 || c.S2 != 30 || c.S3 != 15 || c.S4 != 16 {
+		t.Fatalf("obfuscation ints not read: %+v", c.Obfuscation)
+	}
+	if c.H1 != "100000-100100" || c.I1 != "<r 64>" {
+		t.Fatalf("obfuscation strings not read: %+v", c.Obfuscation)
+	}
+	if err := c.validate(); err != nil {
+		t.Fatalf("contract payload must validate: %v", err)
+	}
+	enc, _ := json.Marshal(c)
+	if !strings.Contains(string(enc), `"obfuscation":{`) {
+		t.Errorf("config must marshal obfuscation nested: %s", enc)
+	}
+}

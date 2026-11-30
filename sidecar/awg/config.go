@@ -38,7 +38,9 @@ type Config struct {
 	AllowedIPs string `json:"allowedIps"`
 	Endpoint   string `json:"endpoint,omitempty"`
 	Version    string `json:"version"`
-	Obfuscation
+	// Nested as "obfuscation" in the node contract (INodeAwgInstance and
+	// AwgInstanceSchema). Embedded so cfg.Jc, cfg.S4 … still read directly.
+	Obfuscation `json:"obfuscation"`
 }
 
 // Obfuscation is the AmneziaWG parameter set across all generations.
