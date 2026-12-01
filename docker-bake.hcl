@@ -9,7 +9,7 @@ variable "REGISTRIES" {
 variable "VARIANTS" {
     default = {
         plain = {
-            integrations = "qwdtt,awg"
+            integrations = "qwdtt,awg,olcrtc"
             suffix       = ""
         }
     }

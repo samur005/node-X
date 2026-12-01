@@ -97,6 +97,26 @@ RUN mkdir -p /out \
     && CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -trimpath -o /out/awg ./cmd/awg
 
 
+FROM --platform=$BUILDPLATFORM golang:1.26-bookworm AS olcrtc
+
+# Remnawave X olcRTC sidecar: ghostlane-project/olcrtc (Apache-2.0), built
+# unmodified from a pinned release tag; the commit is checked so a moved tag
+# fails the build. Pure Go, cross-compiled for TARGETARCH.
+ARG OLCRTC_VERSION=v0.15.1
+ARG OLCRTC_COMMIT=42dd44d28883bd42d31dbed9fee5313599a23406
+ARG TARGETARCH
+RUN git clone --quiet --depth 1 --branch "${OLCRTC_VERSION}" \
+        https://github.com/ghostlane-project/olcrtc.git /src \
+    && cd /src \
+    && test "$(git rev-parse HEAD)" = "${OLCRTC_COMMIT}" \
+    && mkdir -p /out \
+    && CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} \
+        go build -trimpath -ldflags "-s -w" -o /out/olcrtc ./cmd/olcrtc \
+    && install -m 644 LICENSE /out/LICENSE \
+    && install -m 644 NOTICE /out/NOTICE \
+    && rm -rf /src /root/go/pkg/mod /root/.cache/go-build
+
+
 FROM scratch AS integration-bin
 
 
@@ -105,7 +125,7 @@ FROM node:24.22-trixie-slim
 ARG S6_OVERLAY_VERSION=3.2.3.2
 
 LABEL org.opencontainers.image.title="Remnawave X Node"
-LABEL org.opencontainers.image.description="Remnawave X Node with built-in XRay Core, qWDTT and AmneziaWG sidecars"
+LABEL org.opencontainers.image.description="Remnawave X Node with built-in XRay Core, qWDTT, AmneziaWG and olcRTC sidecars"
 LABEL org.opencontainers.image.url="https://github.com/samur005/node-X"
 LABEL org.opencontainers.image.source="https://github.com/samur005/node-X"
 LABEL org.opencontainers.image.vendor="Remnawave X"
@@ -123,6 +143,9 @@ COPY --from=asn /usr/local/share/asn /usr/local/share/asn
 COPY --from=geocheck /usr/local/bin/geocheck /usr/local/bin/geocheck
 COPY --from=qwdtt /out/qwdtt /usr/local/bin/qwdtt
 COPY --from=awg /out/awg /usr/local/bin/awg
+COPY --from=olcrtc /out/olcrtc /usr/local/bin/olcrtc
+COPY --from=olcrtc /out/LICENSE /usr/local/share/licenses/olcrtc/LICENSE
+COPY --from=olcrtc /out/NOTICE /usr/local/share/licenses/olcrtc/NOTICE
 
 COPY docker/rootfs/ /
 
@@ -135,8 +158,8 @@ RUN apt-get update \
     && xz -dc /tmp/s6-noarch.tar.xz | tar -C / -xpf - \
     && xz -dc /tmp/s6-arch.tar.xz | tar -C / -xpf - \
     && rm -f /tmp/s6-noarch.tar.xz /tmp/s6-arch.tar.xz \
-    && mkdir -p /var/log/xray /var/lib/remnawave/qwdtt /var/lib/remnawave/awg \
-    && chmod 700 /var/lib/remnawave/qwdtt /var/lib/remnawave/awg \
+    && mkdir -p /var/log/xray /var/lib/remnawave/qwdtt /var/lib/remnawave/awg /var/lib/remnawave/olcrtc \
+    && chmod 700 /var/lib/remnawave/qwdtt /var/lib/remnawave/awg /var/lib/remnawave/olcrtc \
     && chmod +x /etc/s6-overlay/scripts/init-env.sh \
         /etc/s6-overlay/s6-rc.d/xray/run \
         /etc/s6-overlay/s6-rc.d/xray-log/run \
@@ -151,7 +174,7 @@ RUN apt-get update \
         /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
         /usr/local/include/node
 
-ARG INTEGRATIONS="qwdtt,awg"
+ARG INTEGRATIONS="qwdtt,awg,olcrtc"
 
 RUN --mount=type=bind,source=docker/integrations,target=/mnt/integrations \
     --mount=type=bind,from=integration-bin,target=/mnt/bin \
