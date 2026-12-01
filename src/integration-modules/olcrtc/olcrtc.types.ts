@@ -48,25 +48,48 @@ export const OLCRTC_PROVIDER_TRANSPORTS: Record<TOlcrtcProvider, readonly TOlcrt
 export const OLCRTC_GENERATABLE_PROVIDERS = ['jitsi', 'salutejazz', 'vkcalls'] as const;
 export type TOlcrtcGeneratableProvider = (typeof OLCRTC_GENERATABLE_PROVIDERS)[number];
 
-/** Public Jitsi Meet hosts listed upstream (docs/jitsi.instances.yaml); they come and go. */
-export const OLCRTC_JITSI_INSTANCES = [
-    'meet.egovm.ru',
+/**
+ * Public Jitsi Meet hosts from upstream docs/jitsi.instances.yaml, in probe
+ * priority order. The first four were verified live (config.js +
+ * wss://<host>/xmpp-websocket); the rest are lower-priority fallbacks. They
+ * come and go, so room generation probes them instead of trusting the list.
+ */
+export const OLCRTC_DEFAULT_JITSI_POOL = [
+    'meet.mamba.group',
+    'meet.mirox.chat',
+    'conf.expressmoney.com',
+    'meet.riddlerx.org',
     'conference.ct.placetime.team',
     'jitsy.amateusfox.online',
-    'meet.mamba.group',
     'meet.ecopsy.com',
-    'meet.mirox.chat',
     'webinar.knomary.dev',
     'meet.playform.ru',
     'webinar.devknomarylms.ru',
     'zgn-y-vc01.zignotch.com',
-    'conf.expressmoney.com',
     'm.catonmoon.com',
     'conf.hyperia.space',
     'jitsi.etudevs.ru',
-    'meet.riddlerx.org',
 ] as const;
-export const OLCRTC_DEFAULT_JITSI_INSTANCE = OLCRTC_JITSI_INSTANCES[0];
+export const DEFAULT_JITSI_POOL: readonly string[] = OLCRTC_DEFAULT_JITSI_POOL;
+/** Kept for compatibility: the probe pool. */
+export const OLCRTC_JITSI_INSTANCES = OLCRTC_DEFAULT_JITSI_POOL;
+
+/** Used when every probe fails (e.g. a restricted network), so generation never hard-fails. */
+export const OLCRTC_DEFAULT_JITSI_INSTANCE = 'meet.mamba.group';
+export const DEFAULT_JITSI_INSTANCE = OLCRTC_DEFAULT_JITSI_INSTANCE;
+
+/** Known-dead hosts: treated as "no instance requested" and never reused from cache. */
+export const OLCRTC_DEAD_JITSI_INSTANCES: readonly string[] = ['meet.egovm.ru'];
+
+export function isDeadJitsiInstance(host: string | null | undefined): boolean {
+    return !!host && OLCRTC_DEAD_JITSI_INSTANCES.includes(host.toLowerCase());
+}
+
+/** Host part of a jitsi room id (https://<host>/<room>), or null. */
+export function jitsiRoomHost(roomId: string): string | null {
+    const m = /^(?:https:\/\/)?([^/]+)\//.exec(roomId);
+    return m ? m[1].toLowerCase() : null;
+}
 
 export const OLCRTC_DEFAULT_DNS = '8.8.8.8:53';
 export const OLCRTC_DEFAULT_STATS_PORT = 18970;

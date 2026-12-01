@@ -4,7 +4,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
 
-import { createVkCallsRoom, generateOlcrtcRoom, runOlcrtcGen, TFetch } from './olcrtc.rooms';
+import {
+    createVkCallsRoom,
+    generateOlcrtcRoom,
+    pickJitsiInstance,
+    probeJitsiInstance,
+    runOlcrtcGen,
+    TFetch,
+} from './olcrtc.rooms';
+import { DEFAULT_JITSI_POOL, OLCRTC_DEFAULT_JITSI_INSTANCE } from './olcrtc.types';
 
 const dir = mkdtempSync(path.join(os.tmpdir(), 'olcrtc-rooms-test-'));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -124,11 +132,134 @@ describe('createVkCallsRoom', () => {
     });
 });
 
+const JITSI_CONFIG_OK =
+    "var config = { hosts: { domain: 'meet.jitsi' }, websocket: 'wss://x/xmpp-websocket' };";
+
+/** Stub for https://<host>/config.js: ok | dead (502) | junk (200, no websocket) | hang. */
+function jitsiFetch(
+    hosts: Record<string, 'ok' | 'dead' | 'junk' | 'hang'>,
+    probed: string[] = [],
+): TFetch {
+    return (url, init) => {
+        const host = new URL(url).hostname;
+        probed.push(host);
+        const mode = hosts[host] ?? 'dead';
+        if (mode === 'hang') {
+            return new Promise((_, reject) =>
+                init.signal?.addEventListener('abort', () => reject(new Error('aborted'))),
+            );
+        }
+        const status = mode === 'dead' ? 502 : 200;
+        const body = mode === 'ok' ? JITSI_CONFIG_OK : '<html>hello</html>';
+        return Promise.resolve({ ok: status === 200, status, text: async () => body });
+    };
+}
+
+describe('jitsi instance probing', () => {
+    it('probe: needs 200 plus websocket and domain in config.js', async () => {
+        const f = jitsiFetch({ 'a.example.org': 'ok', 'b.example.org': 'junk' });
+        assert.equal(await probeJitsiInstance('a.example.org', f), true);
+        assert.equal(await probeJitsiInstance('b.example.org', f), false);
+        assert.equal(await probeJitsiInstance('c.example.org', f), false);
+        const throwing: TFetch = async () => {
+            throw new Error('ENOTFOUND');
+        };
+        assert.equal(await probeJitsiInstance('a.example.org', throwing), false);
+    });
+
+    it('picks the first pool host when it is healthy', async () => {
+        const choice = await pickJitsiInstance(
+            undefined,
+            jitsiFetch({ 'meet.mamba.group': 'ok', 'meet.mirox.chat': 'ok' }),
+        );
+        assert.deepEqual(choice, { host: 'meet.mamba.group', source: 'pool' });
+        assert.equal(DEFAULT_JITSI_POOL[0], 'meet.mamba.group');
+    });
+
+    it('skips dead and hanging hosts and picks the next healthy one in pool order', async () => {
+        const started = Date.now();
+        const choice = await pickJitsiInstance(
+            undefined,
+            jitsiFetch({
+                'meet.mamba.group': 'hang',
+                'meet.mirox.chat': 'dead',
+                'conf.expressmoney.com': 'junk',
+                'meet.riddlerx.org': 'ok',
+                'm.catonmoon.com': 'ok',
+            }),
+            DEFAULT_JITSI_POOL,
+            150,
+        );
+        assert.deepEqual(choice, { host: 'meet.riddlerx.org', source: 'pool' });
+        assert.ok(Date.now() - started < 2_000, 'probes run in parallel with a timeout');
+    });
+
+    it('honors a healthy custom host without probing the pool', async () => {
+        const probed: string[] = [];
+        const choice = await pickJitsiInstance(
+            'https://meet.example.org/',
+            jitsiFetch({ 'meet.example.org': 'ok', 'meet.mamba.group': 'ok' }, probed),
+        );
+        assert.deepEqual(choice, { host: 'meet.example.org', source: 'requested' });
+        assert.deepEqual(probed, ['meet.example.org']);
+    });
+
+    it('falls back to the pool when the custom host is down', async () => {
+        const choice = await pickJitsiInstance(
+            'meet.example.org',
+            jitsiFetch({ 'meet.mirox.chat': 'ok' }),
+        );
+        assert.deepEqual(choice, { host: 'meet.mirox.chat', source: 'pool' });
+    });
+
+    it('treats meet.egovm.ru as not requested', async () => {
+        const probed: string[] = [];
+        const choice = await pickJitsiInstance(
+            'meet.egovm.ru',
+            jitsiFetch({ 'meet.egovm.ru': 'ok', 'meet.mamba.group': 'ok' }, probed),
+        );
+        assert.deepEqual(choice, { host: 'meet.mamba.group', source: 'pool' });
+        assert.ok(!probed.includes('meet.egovm.ru'));
+    });
+
+    it('when every probe fails: keeps a custom host, else uses the default', async () => {
+        const offline = jitsiFetch({});
+        assert.deepEqual(await pickJitsiInstance('meet.example.org', offline), {
+            host: 'meet.example.org',
+            source: 'requested-unprobed',
+        });
+        assert.deepEqual(await pickJitsiInstance(undefined, offline), {
+            host: OLCRTC_DEFAULT_JITSI_INSTANCE,
+            source: 'fallback',
+        });
+        assert.equal(OLCRTC_DEFAULT_JITSI_INSTANCE, 'meet.mamba.group');
+    });
+
+    it('generateOlcrtcRoom builds the room on the chosen live host', async () => {
+        const result = await generateOlcrtcRoom(
+            { provider: 'jitsi' },
+            { binary: '/nonexistent', fetch: jitsiFetch({ 'meet.mirox.chat': 'ok' }) },
+        );
+        assert.equal(result.error, null);
+        assert.equal(result.jitsiInstance, 'meet.mirox.chat');
+        assert.match(result.roomId ?? '', /^https:\/\/meet\.mirox\.chat\/rx[a-z0-9]{24}$/);
+    });
+
+    it('generateOlcrtcRoom never fails offline', async () => {
+        const result = await generateOlcrtcRoom(
+            { provider: 'jitsi', jitsiInstance: 'meet.egovm.ru' },
+            { binary: '/nonexistent', fetch: jitsiFetch({}) },
+        );
+        assert.equal(result.error, null);
+        assert.match(result.roomId ?? '', /^https:\/\/meet\.mamba\.group\/rx/);
+    });
+});
+
 describe('generateOlcrtcRoom', () => {
     it('jitsi: random room on the requested instance, no binary needed', async () => {
         const result = await generateOlcrtcRoom(
             { provider: 'jitsi', jitsiInstance: 'meet.example.org' },
-            { binary: '/nonexistent' },
+            { binary: '/nonexistent', fetch: jitsiFetch({ 'meet.example.org': 'ok' }) },
         );
         assert.equal(result.error, null);
         assert.match(result.roomId ?? '', /^https:\/\/meet\.example\.org\/rx[a-z0-9]{24}$/);

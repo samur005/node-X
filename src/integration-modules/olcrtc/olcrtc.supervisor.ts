@@ -24,7 +24,9 @@ import {
 import {
     buildOlcrtcKeysFile,
     buildOlcrtcServerYaml,
+    isDeadJitsiInstance,
     isGeneratableProvider,
+    jitsiRoomHost,
     OLCRTC_DEFAULT_STATS_PORT,
     olcrtcTrafficFromStats,
     parseOlcrtcStats,
@@ -162,7 +164,13 @@ export class OlcrtcSupervisorService implements OnApplicationShutdown {
         if (result.error) {
             this.logger.warn(`olcrtc: room generation failed: ${result.error}`);
         } else {
-            this.logger.log(`olcrtc: generated a ${result.provider} room`);
+            this.logger.log(
+                `olcrtc: generated a ${result.provider} room${
+                    result.jitsiInstance
+                        ? ` on ${result.jitsiInstance} (${result.jitsiInstanceSource})`
+                        : ''
+                }`,
+            );
         }
         return result;
     }
@@ -249,8 +257,8 @@ export class OlcrtcSupervisorService implements OnApplicationShutdown {
                 cached &&
                 cached.provider === instance.provider &&
                 (instance.provider !== 'jitsi' ||
-                    !instance.jitsiInstance ||
-                    cached.jitsiInstance === instance.jitsiInstance)
+                    ((!instance.jitsiInstance || cached.jitsiInstance === instance.jitsiInstance) &&
+                        !isDeadJitsiInstance(jitsiRoomHost(cached.roomId))))
             ) {
                 roomId = cached.roomId;
             } else {

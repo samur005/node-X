@@ -24,9 +24,9 @@ State lives in `/var/lib/remnawave/olcrtc` (`0700`):
 Room auto-generation (`POST /node/olcrtc/generate-room`, or `autoGenerateRoom`
 on sync with an empty `roomId`):
 
-| provider     | how                                                                                           |
-| ------------ | --------------------------------------------------------------------------------------------- |
-| `jitsi`      | random `https://<instance>/rx<24 chars>` on `jitsiInstance` (default `meet.egovm.ru`)         |
-| `salutejazz` | upstream `mode: gen` (`gen.amount: 1`) → `<code>:<password>`                                  |
-| `vkcalls`    | VK `calls.start` with the organizer's user token (`organizerToken`, never stored) → join link |
-| others       | not possible upstream — create the room in the service and pass `roomId`                      |
+| provider     | how                                                                                                                                                                              |
+| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `jitsi`      | random `https://<instance>/rx<24 chars>` on a live host: `jitsiInstance` if its config.js answers, else the first healthy host of the built-in pool (default `meet.mamba.group`) |
+| `salutejazz` | upstream `mode: gen` (`gen.amount: 1`) → `<code>:<password>`                                                                                                                     |
+| `vkcalls`    | VK `calls.start` with the organizer's user token (`organizerToken`, never stored) → join link                                                                                    |
+| others       | not possible upstream — create the room in the service and pass `roomId`                                                                                                         |
