@@ -64,6 +64,22 @@ after(() => {
     rmSync(dir, { recursive: true, force: true });
 });
 
+// Jitsi room generation probes https://<host>/config.js: answer for the test host
+// only, so the suite never touches the network.
+const realFetch = globalThis.fetch;
+globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url);
+    if (url.hostname === 'meet.example.org' && url.pathname === '/config.js') {
+        return new Response("var config = { hosts: { domain: 'x' }, websocket: 'wss://x' };", {
+            status: 200,
+        });
+    }
+    return new Response('nope', { status: 502 });
+}) as typeof fetch;
+after(() => {
+    globalThis.fetch = realFetch;
+});
+
 describe('OlcrtcSupervisorService (fake binary)', { skip: process.platform !== 'linux' }, () => {
     const supervisor = new OlcrtcSupervisorService();
     const configDir = path.join(dir, 'state');
