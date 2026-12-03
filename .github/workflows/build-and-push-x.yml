@@ -47,7 +47,7 @@ jobs:
         run: |
           docker buildx bake plain \
             --set "*.platform=${{ matrix.platform }}" \
-            --set "*.args.INTEGRATIONS=qwdtt" \
+            --set "*.args.INTEGRATIONS=qwdtt,awg,olcrtc,singbox" \
             --set "*.tags=" \
             --set '*.output=type=image,"name=ghcr.io/samur005/node-x",push-by-digest=true,name-canonical=true,push=true' \
             --metadata-file "${{ runner.temp }}/metadata.json"
