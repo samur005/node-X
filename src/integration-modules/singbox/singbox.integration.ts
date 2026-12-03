@@ -23,7 +23,7 @@ export class SingboxIntegrationService implements INodeIntegration {
     public async sync(options: INodeIntegrationStartOptions): Promise<INodeIntegrationResult> {
         const payload = this.readPayload(options.integrationConfig);
         if (!payload) {
-            await this.supervisor.reconcile({ enabled: false, anytls: null });
+            await this.supervisor.reconcile({ enabled: false, anytls: null, naive: null });
             return { error: null };
         }
 
@@ -35,7 +35,7 @@ export class SingboxIntegrationService implements INodeIntegration {
     }
 
     public async stop(): Promise<void> {
-        await this.supervisor.reconcile({ enabled: false, anytls: null });
+        await this.supervisor.reconcile({ enabled: false, anytls: null, naive: null });
     }
 
     private readPayload(config: Record<string, unknown>): ISingboxSidecarConfig | null {

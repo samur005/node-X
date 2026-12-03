@@ -1,5 +1,5 @@
 /**
- * Materialise AnyTLS certificates for sing-box: panel PEM, node-local
+ * Materialise AnyTLS and naive certificates for sing-box: panel PEM, node-local
  * files, or a self-signed cert generated with openssl.
  */
 
@@ -7,7 +7,13 @@ import { spawn } from 'node:child_process';
 import { access, chmod, mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
-import { DEFAULT_SELF_SIGNED_SNI, type ISingboxAnytlsInbound } from './singbox.types';
+import {
+    DEFAULT_NAIVE_SELF_SIGNED_SNI,
+    DEFAULT_SELF_SIGNED_SNI,
+    type ISingboxAnytlsInbound,
+    type ISingboxNaiveInbound,
+    type ISingboxTls,
+} from './singbox.types';
 
 export const DEFAULT_SINGBOX_CONFIG_DIR = '/var/lib/remnawave/singbox';
 
@@ -16,47 +22,87 @@ export interface ISingboxTlsFiles {
     keyPath: string;
 }
 
-export async function materializeAnytlsTls(
+interface ITlsKind {
+    /** File prefix inside the config dir, e.g. "anytls" -> anytls-cert.pem */
+    prefix: string;
+    /** Name in error messages */
+    label: string;
+    defaultSni: string;
+}
+
+const ANYTLS_KIND: ITlsKind = {
+    prefix: 'anytls',
+    label: 'AnyTLS',
+    defaultSni: DEFAULT_SELF_SIGNED_SNI,
+};
+
+const NAIVE_KIND: ITlsKind = {
+    prefix: 'naive',
+    label: 'naive',
+    defaultSni: DEFAULT_NAIVE_SELF_SIGNED_SNI,
+};
+
+export function materializeAnytlsTls(
     inbound: ISingboxAnytlsInbound,
     configDir: string,
 ): Promise<ISingboxTlsFiles> {
+    return materializeTls(inbound.tls, configDir, ANYTLS_KIND);
+}
+
+export function materializeNaiveTls(
+    inbound: ISingboxNaiveInbound,
+    configDir: string,
+): Promise<ISingboxTlsFiles> {
+    return materializeTls(inbound.tls, configDir, NAIVE_KIND);
+}
+
+async function materializeTls(
+    tls: ISingboxTls,
+    configDir: string,
+    kind: ITlsKind,
+): Promise<ISingboxTlsFiles> {
     await mkdir(configDir, { recursive: true, mode: 0o700 });
 
-    if (inbound.tls.certificatePath && inbound.tls.keyPath) {
-        await assertReadable(inbound.tls.certificatePath, 'certificate');
-        await assertReadable(inbound.tls.keyPath, 'key');
+    if (tls.certificatePath && tls.keyPath) {
+        await assertReadable(tls.certificatePath, 'certificate', kind);
+        await assertReadable(tls.keyPath, 'key', kind);
         return {
-            certificatePath: inbound.tls.certificatePath,
-            keyPath: inbound.tls.keyPath,
+            certificatePath: tls.certificatePath,
+            keyPath: tls.keyPath,
         };
     }
 
-    const certificatePath = path.join(configDir, 'anytls-cert.pem');
-    const keyPath = path.join(configDir, 'anytls-key.pem');
+    const certificatePath = path.join(configDir, `${kind.prefix}-cert.pem`);
+    const keyPath = path.join(configDir, `${kind.prefix}-key.pem`);
 
-    if (inbound.tls.certificate?.trim() && inbound.tls.key?.trim()) {
-        await writeFile(certificatePath, inbound.tls.certificate, { mode: 0o600 });
-        await writeFile(keyPath, inbound.tls.key, { mode: 0o600 });
+    if (tls.certificate?.trim() && tls.key?.trim()) {
+        await writeFile(certificatePath, tls.certificate, { mode: 0o600 });
+        await writeFile(keyPath, tls.key, { mode: 0o600 });
         await chmod(certificatePath, 0o600);
         await chmod(keyPath, 0o600);
         return { certificatePath, keyPath };
     }
 
-    const sni = inbound.tls.serverName?.trim() || DEFAULT_SELF_SIGNED_SNI;
-    await generateSelfSigned(sni, certificatePath, keyPath);
+    const sni = tls.serverName?.trim() || kind.defaultSni;
+    await generateSelfSigned(sni, certificatePath, keyPath, kind);
     return { certificatePath, keyPath };
 }
 
-async function assertReadable(filePath: string, label: string): Promise<void> {
+async function assertReadable(filePath: string, label: string, kind: ITlsKind): Promise<void> {
     try {
         await access(filePath);
     } catch {
-        throw new Error(`AnyTLS ${label} file not found: ${filePath}`);
+        throw new Error(`${kind.label} ${label} file not found: ${filePath}`);
     }
 }
 
-function generateSelfSigned(sni: string, certificatePath: string, keyPath: string): Promise<void> {
-    const cn = sanitizeCn(sni);
+function generateSelfSigned(
+    sni: string,
+    certificatePath: string,
+    keyPath: string,
+    kind: ITlsKind,
+): Promise<void> {
+    const cn = sanitizeCn(sni, kind.defaultSni);
     return new Promise((resolve, reject) => {
         const args = [
             'req',
@@ -84,7 +130,7 @@ function generateSelfSigned(sni: string, certificatePath: string, keyPath: strin
             if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
                 reject(
                     new Error(
-                        'openssl is required to generate a self-signed AnyTLS certificate, and it was not found on this node',
+                        `openssl is required to generate a self-signed ${kind.label} certificate, and it was not found on this node`,
                     ),
                 );
                 return;
@@ -101,7 +147,7 @@ function generateSelfSigned(sni: string, certificatePath: string, keyPath: strin
             }
             reject(
                 new Error(
-                    `openssl failed to generate a self-signed AnyTLS certificate (exit ${code ?? '?'})${
+                    `openssl failed to generate a self-signed ${kind.label} certificate (exit ${code ?? '?'})${
                         stderr.trim() ? `: ${stderr.trim()}` : ''
                     }`,
                 ),
@@ -110,9 +156,9 @@ function generateSelfSigned(sni: string, certificatePath: string, keyPath: strin
     });
 }
 
-function sanitizeCn(sni: string): string {
+function sanitizeCn(sni: string, fallback: string): string {
     // openssl -subj is a slash-separated DN. Keep the CN a hostname-like
     // token so a crafted SNI cannot inject extra DN fields.
     const cleaned = sni.replace(/[/\\]/g, '').trim();
-    return cleaned || DEFAULT_SELF_SIGNED_SNI;
+    return cleaned || fallback;
 }
