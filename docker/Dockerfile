@@ -117,6 +117,40 @@ RUN git clone --quiet --depth 1 --branch "${OLCRTC_VERSION}" \
     && rm -rf /src /root/go/pkg/mod /root/.cache/go-build
 
 
+
+
+FROM debian:trixie-slim AS singbox
+
+# Official SagerNet/sing-box release, installed unmodified as
+# /usr/local/bin/sing-box (GPL-3.0-or-later, additional name restriction:
+# a derivative may not use the name). Remnawave X calls this the
+# "Remnawave X sing-box integration"; the executable keeps the upstream name.
+# libcronet.so ships in the official tarball for the later naive inbound
+# and is optional for AnyTLS.
+ARG SINGBOX_VERSION=1.14.7
+ARG SINGBOX_AMD64_SHA256=f75e976ec0159c7d4734708d66247303a3f5c923614aa37c5764bfd82e57b97a
+ARG SINGBOX_ARM64_SHA256=281d1ac13395622b14c79db146403fdae6d16b1eb7ac421dfbc29e55a6e0d54a
+ARG TARGETARCH
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl \
+    && case "${TARGETARCH}" in \
+        amd64) ARCHIVE="sing-box-${SINGBOX_VERSION}-linux-amd64.tar.gz"; SHA="${SINGBOX_AMD64_SHA256}" ;; \
+        arm64) ARCHIVE="sing-box-${SINGBOX_VERSION}-linux-arm64.tar.gz"; SHA="${SINGBOX_ARM64_SHA256}" ;; \
+        *) echo "unsupported TARGETARCH=${TARGETARCH}" >&2; exit 1 ;; \
+    esac \
+    && curl -fsSL -o "/tmp/${ARCHIVE}" \
+        "https://github.com/SagerNet/sing-box/releases/download/v${SINGBOX_VERSION}/${ARCHIVE}" \
+    && echo "${SHA}  /tmp/${ARCHIVE}" | sha256sum -c - \
+    && mkdir -p /tmp/singbox /out \
+    && tar -xzf "/tmp/${ARCHIVE}" -C /tmp/singbox --strip-components=1 \
+    && install -m 755 /tmp/singbox/sing-box /out/sing-box \
+    && install -m 644 /tmp/singbox/LICENSE /out/LICENSE \
+    && test -f /tmp/singbox/libcronet.so \
+    && install -m 644 /tmp/singbox/libcronet.so /out/libcronet.so \
+    && rm -rf /tmp/singbox "/tmp/${ARCHIVE}" /var/lib/apt/lists/*
+
+
 FROM scratch AS integration-bin
 
 
@@ -125,7 +159,7 @@ FROM node:24.22-trixie-slim
 ARG S6_OVERLAY_VERSION=3.2.3.2
 
 LABEL org.opencontainers.image.title="Remnawave X Node"
-LABEL org.opencontainers.image.description="Remnawave X Node with built-in XRay Core, qWDTT, AmneziaWG and olcRTC sidecars"
+LABEL org.opencontainers.image.description="Remnawave X Node with built-in XRay Core, qWDTT, AmneziaWG, olcRTC and official sing-box sidecars"
 LABEL org.opencontainers.image.url="https://github.com/samur005/node-X"
 LABEL org.opencontainers.image.source="https://github.com/samur005/node-X"
 LABEL org.opencontainers.image.vendor="Remnawave X"
@@ -146,6 +180,9 @@ COPY --from=awg /out/awg /usr/local/bin/awg
 COPY --from=olcrtc /out/olcrtc /usr/local/bin/olcrtc
 COPY --from=olcrtc /out/LICENSE /usr/local/share/licenses/olcrtc/LICENSE
 COPY --from=olcrtc /out/NOTICE /usr/local/share/licenses/olcrtc/NOTICE
+COPY --from=singbox /out/sing-box /usr/local/bin/sing-box
+COPY --from=singbox /out/LICENSE /usr/local/share/licenses/sing-box/LICENSE
+COPY --from=singbox /out/libcronet.so /usr/local/lib/libcronet.so
 
 COPY docker/rootfs/ /
 
@@ -158,8 +195,10 @@ RUN apt-get update \
     && xz -dc /tmp/s6-noarch.tar.xz | tar -C / -xpf - \
     && xz -dc /tmp/s6-arch.tar.xz | tar -C / -xpf - \
     && rm -f /tmp/s6-noarch.tar.xz /tmp/s6-arch.tar.xz \
-    && mkdir -p /var/log/xray /var/lib/remnawave/qwdtt /var/lib/remnawave/awg /var/lib/remnawave/olcrtc \
-    && chmod 700 /var/lib/remnawave/qwdtt /var/lib/remnawave/awg /var/lib/remnawave/olcrtc \
+    && mkdir -p /var/log/xray /var/lib/remnawave/qwdtt /var/lib/remnawave/awg /var/lib/remnawave/olcrtc /var/lib/remnawave/singbox \
+    && chmod 700 /var/lib/remnawave/qwdtt /var/lib/remnawave/awg /var/lib/remnawave/olcrtc /var/lib/remnawave/singbox \
+    && echo /usr/local/lib > /etc/ld.so.conf.d/sing-box.conf \
+    && ldconfig \
     && chmod +x /etc/s6-overlay/scripts/init-env.sh \
         /etc/s6-overlay/s6-rc.d/xray/run \
         /etc/s6-overlay/s6-rc.d/xray-log/run \
@@ -174,7 +213,7 @@ RUN apt-get update \
         /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
         /usr/local/include/node
 
-ARG INTEGRATIONS="qwdtt,awg,olcrtc"
+ARG INTEGRATIONS="qwdtt,awg,olcrtc,singbox"
 
 RUN --mount=type=bind,source=docker/integrations,target=/mnt/integrations \
     --mount=type=bind,from=integration-bin,target=/mnt/bin \

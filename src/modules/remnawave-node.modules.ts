@@ -9,6 +9,7 @@ import { HandlerModule } from './handler/handler.module';
 import { NetworkStatsModule } from './network-stats/network-stats.module';
 import { OlcrtcModule } from './olcrtc/olcrtc.module';
 import { QwdttModule } from './qwdtt/qwdtt.module';
+import { SingboxModule } from './singbox/singbox.module';
 import { StatsModule } from './stats/stats.module';
 import { XrayModule } from './xray-core/xray.module';
 
@@ -23,6 +24,7 @@ import { XrayModule } from './xray-core/xray.module';
         QwdttModule,
         AwgModule,
         OlcrtcModule,
+        SingboxModule,
         HandlerModule,
     ],
     providers: [],
