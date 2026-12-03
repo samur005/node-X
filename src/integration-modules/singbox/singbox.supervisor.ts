@@ -11,7 +11,6 @@ import { buildSingboxConfig } from './singbox.config';
 import { checkTcpPortFree } from './singbox.port';
 import {
     hasActiveInbounds,
-    type ISingboxAnytlsInboundStatus,
     type ISingboxSidecarConfig,
     type ISingboxStatus,
     validateListenPort,
