@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createSocket } from 'node:dgram';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
 
+import { clearAutoCertCache } from './singbox.autocert';
 import { materializeNaiveTls } from './singbox.certs';
 import { buildSingboxConfig } from './singbox.config';
 import { checkUdpPortFree } from './singbox.port';
@@ -244,6 +245,101 @@ describe('official sing-box binary', { skip: !realBin || !hasOpenssl }, () => {
             await supervisor.reconcile({ enabled: false, anytls: null, naive: null });
             assert.equal(supervisor.status().running, false);
         } finally {
+            await supervisor.onApplicationShutdown();
+        }
+    });
+
+    it('tls.auto: AnyTLS keeps serving without a cert, naive starts once one appears, renewal restarts', async () => {
+        const freePort = () =>
+            new Promise<number>((resolve, reject) => {
+                const probe = createServer();
+                probe.once('error', reject);
+                probe.listen(0, '127.0.0.1', () => {
+                    const address = probe.address();
+                    probe.close(() =>
+                        resolve(typeof address === 'object' && address ? address.port : 0),
+                    );
+                });
+            });
+        const anytlsPort = await freePort();
+        const naivePort = await freePort();
+        const certRoot = path.join(dir, 'auto-live');
+        const lineage = path.join(certRoot, 'auto.example.test');
+        const issue = (days: number) => {
+            mkdirSync(lineage, { recursive: true });
+            const result = spawnSync('openssl', [
+                'req',
+                '-x509',
+                '-newkey',
+                'ec',
+                '-pkeyopt',
+                'ec_paramgen_curve:P-256',
+                '-nodes',
+                '-days',
+                String(days),
+                '-keyout',
+                path.join(lineage, 'privkey.pem'),
+                '-out',
+                path.join(lineage, 'fullchain.pem'),
+                '-subj',
+                '/CN=auto.example.test',
+                '-addext',
+                'subjectAltName=DNS:auto.example.test',
+            ]);
+            assert.equal(result.status, 0);
+        };
+        process.env.SINGBOX_CONFIG_DIR = path.join(dir, 'auto-sup');
+        process.env.SINGBOX_CERT_SEARCH_PATHS = certRoot;
+        const supervisor = new SingboxSupervisorService();
+        const request = sanitizeSingboxSyncRequest({
+            enabled: true,
+            anytls: {
+                listen: '127.0.0.1',
+                listenPort: anytlsPort,
+                users,
+                tls: { enabled: true, serverName: 'anytls.example.test' },
+            },
+            naive: {
+                listen: '127.0.0.1',
+                listenPort: naivePort,
+                network: 'tcp',
+                users,
+                tls: { enabled: true, auto: true, serverName: 'auto.example.test' },
+            },
+        });
+        try {
+            const missing = await supervisor.reconcile(request);
+            assert.match(missing.error ?? '', /naive: no valid certificate/);
+            let status = supervisor.status();
+            assert.equal(status.running, true, 'AnyTLS still runs');
+            assert.equal(status.inbounds.anytls?.tls, true);
+            assert.equal(status.inbounds.naive?.tls, false);
+            assert.match(status.inbounds.naive?.error ?? '', /no valid certificate/);
+            const anytlsOnlyPid = status.pid;
+
+            clearAutoCertCache();
+            issue(30);
+            assert.equal((await supervisor.reconcile(request)).error, null);
+            status = supervisor.status();
+            assert.notEqual(status.pid, anytlsOnlyPid);
+            assert.equal(status.inbounds.naive?.tls, true);
+            assert.equal(
+                status.inbounds.naive?.certificate?.certificatePath,
+                path.join(lineage, 'fullchain.pem'),
+            );
+            assert.equal(status.inbounds.naive?.certificate?.domain, 'auto.example.test');
+            assert.ok(Date.parse(status.inbounds.naive?.certificate?.notAfter ?? '') > Date.now());
+            assert.equal(JSON.stringify(status).includes('PRIVATE KEY'), false);
+            const withNaive = status.pid;
+
+            assert.equal((await supervisor.reconcile(request)).error, null);
+            assert.equal(supervisor.status().pid, withNaive, 'unchanged cert keeps the process');
+
+            issue(90); // renewal: same paths, new content
+            assert.equal((await supervisor.reconcile(request)).error, null);
+            assert.notEqual(supervisor.status().pid, withNaive, 'renewed cert restarts sing-box');
+        } finally {
+            delete process.env.SINGBOX_CERT_SEARCH_PATHS;
             await supervisor.onApplicationShutdown();
         }
     });

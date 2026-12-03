@@ -31,6 +31,18 @@ export namespace GetSingboxStatusCommand {
                         network: z.enum(['both', 'tcp', 'udp']),
                         users: z.number().int(),
                         tls: z.boolean(),
+                        certificate: z
+                            .object({
+                                source: z.literal('auto'),
+                                certificatePath: z.string(),
+                                keyPath: z.string(),
+                                domain: z.string(),
+                                wildcard: z.boolean(),
+                                notAfter: z.string(),
+                                subject: z.string(),
+                                issuer: z.string(),
+                            })
+                            .optional(),
                         error: z.string().optional(),
                     })
                     .optional(),
