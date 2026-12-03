@@ -25,9 +25,24 @@ export const SingboxAnytlsInboundSchema = z.object({
     tls: SingboxAnytlsTlsSchema,
 });
 
+export const SingboxNaiveUserSchema = z.object({
+    name: z.string().min(1),
+    password: z.string().min(1),
+});
+
+export const SingboxNaiveInboundSchema = z.object({
+    listen: z.string(),
+    listenPort: z.number().int(),
+    network: z.enum(['both', 'tcp', 'udp']),
+    users: z.array(SingboxNaiveUserSchema),
+    quicCongestionControl: z.enum(['bbr', 'cubic', 'reno']).optional(),
+    tls: SingboxAnytlsTlsSchema,
+});
+
 export const SingboxSyncPayloadSchema = z.object({
     enabled: z.boolean(),
     anytls: SingboxAnytlsInboundSchema.nullable(),
+    naive: SingboxNaiveInboundSchema.nullable().optional(),
 });
 
 export namespace SyncSingboxCommand {

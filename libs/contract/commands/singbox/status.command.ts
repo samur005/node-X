@@ -25,6 +25,15 @@ export namespace GetSingboxStatusCommand {
                         error: z.string().optional(),
                     })
                     .optional(),
+                naive: z
+                    .object({
+                        listenPort: z.number().int(),
+                        network: z.enum(['both', 'tcp', 'udp']),
+                        users: z.number().int(),
+                        tls: z.boolean(),
+                        error: z.string().optional(),
+                    })
+                    .optional(),
             }),
             error: z.string().optional(),
             lastExit: z.string().optional(),

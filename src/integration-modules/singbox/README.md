@@ -11,20 +11,34 @@ recorded in `docker/Dockerfile`).
 
 ## Inbounds
 
-v1 starts one AnyTLS inbound (TCP, default port 56010, never :443). Traffic
-leaves via sing-box's `direct` outbound — no TUN, no MASQUERADE, no extra
-`NET_ADMIN`.
+One sing-box process, one `config.json`, one `direct` outbound (no TUN, no
+MASQUERADE, no extra `NET_ADMIN`). Both come from the same
+`POST /node/singbox/sync` payload (`internals.integrations.singbox`), which
+has an `anytls` and a `naive` section; either may be `null`.
 
-The same process is meant to grow **mieru** and **naive** inbounds later, from
-the same `POST /node/singbox/sync` payload (`internals.integrations.singbox`).
-TrustTunnel, when added, will be a separate official binary, not an inbound
-here.
+- **AnyTLS**: TCP, default port 56010, never :443.
+- **naive**: default port 56012, never :443. `network` is `tcp` (HTTP/2),
+  `udp` (HTTP/3 over QUIC) or `both` on the same port (sing-box default when
+  `network` is omitted). Users are sent as `{ name, password }` and written as
+  sing-box `username` / `password`. Optional `quicCongestionControl`
+  (`bbr`, `cubic`, `reno`). TLS sources are the same as AnyTLS: panel PEM,
+  node-local files, or a self-signed certificate (test use only: real naive
+  clients expect a valid certificate). Requests to private and loopback
+  addresses are rejected for the naive inbound (a `resolve` rule followed by
+  `ip_is_private` -> `reject`, scoped to the `naive-in` tag).
+
+mieru is not an inbound here: it is the official `mita` binary, supervised
+as its own sidecar. TrustTunnel, when added, will be a separate official binary too.
 
 ## Files
 
 - Config: `/var/lib/remnawave/singbox/config.json`
 - AnyTLS cert/key (when the panel sends PEM or asks for self-signed):
   `/var/lib/remnawave/singbox/anytls-cert.pem`, `anytls-key.pem`
-- Env override: `SINGBOX_BIN`
+- naive cert/key: `naive-cert.pem`, `naive-key.pem`
+- Env overrides: `SINGBOX_BIN`, `SINGBOX_CONFIG_DIR`
 
-A taken listen port fails the sync with `TCP port N is already in use`.
+A taken listen port fails the sync with `TCP port N is already in use` (or
+`UDP port N ...` for the naive QUIC listener). The probe runs only while our
+own sing-box is not running, so a re-sync of an unchanged config keeps the
+process.
