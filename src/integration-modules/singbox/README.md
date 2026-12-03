@@ -15,10 +15,11 @@ v1 starts one AnyTLS inbound (TCP, default port 56010, never :443). Traffic
 leaves via sing-box's `direct` outbound — no TUN, no MASQUERADE, no extra
 `NET_ADMIN`.
 
-The same process is meant to grow **mieru** and **naive** inbounds later, from
-the same `POST /node/singbox/sync` payload (`internals.integrations.singbox`).
-TrustTunnel, when added, will be a separate official binary, not an inbound
-here.
+The same process is meant to grow a **naive** inbound later, from the same
+`POST /node/singbox/sync` payload (`internals.integrations.singbox`). Official
+sing-box has no mieru inbound, so **mieru** runs as the official `mita` binary
+in its own integration (`src/integration-modules/mieru`). TrustTunnel, when
+added, will be a separate official binary too.
 
 ## Files
 
