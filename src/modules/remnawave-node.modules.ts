@@ -6,6 +6,7 @@ import { PluginModule } from './_plugin/plugin.module';
 import { AsnLmdbModule } from './asn-lmdb/asn-lmdb.module';
 import { AwgModule } from './awg/awg.module';
 import { HandlerModule } from './handler/handler.module';
+import { MieruModule } from './mieru/mieru.module';
 import { NetworkStatsModule } from './network-stats/network-stats.module';
 import { OlcrtcModule } from './olcrtc/olcrtc.module';
 import { QwdttModule } from './qwdtt/qwdtt.module';
@@ -25,6 +26,7 @@ import { XrayModule } from './xray-core/xray.module';
         AwgModule,
         OlcrtcModule,
         SingboxModule,
+        MieruModule,
         HandlerModule,
     ],
     providers: [],
