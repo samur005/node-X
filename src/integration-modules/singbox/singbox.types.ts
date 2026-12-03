@@ -3,9 +3,9 @@
  * Combined work is AGPL-3.0-only. Field names follow sing-box
  * option.AnyTLSInboundOptions and the backend-X node contract.
  *
- * AnyTLS, and later mieru and naive, share ONE official sing-box
- * process. TrustTunnel will be a separate official binary, not a
- * section on this payload.
+ * AnyTLS, and later naive, share ONE official sing-box process.
+ * mieru (official mita, port 56011) and TrustTunnel are separate
+ * official binaries, not sections on this payload.
  */
 
 export const SINGBOX_INTEGRATION_KEY = 'singbox' as const;
@@ -64,8 +64,7 @@ export interface ISingboxAnytlsInbound {
 export interface ISingboxSidecarConfig {
     enabled: boolean;
     anytls: ISingboxAnytlsInbound | null;
-    // Reserved for later inbounds in this same process:
-    // mieru?: ISingboxMieruInbound | null;
+    // Reserved for a later inbound in this same process:
     // naive?: ISingboxNaiveInbound | null;
 }
 
@@ -210,5 +209,5 @@ export function sanitizeSingboxSyncRequest(value: unknown): ISingboxSidecarConfi
 
 export function hasActiveInbounds(config: ISingboxSidecarConfig): boolean {
     return Boolean(config.anytls);
-    // later: || Boolean(config.mieru) || Boolean(config.naive)
+    // later: || Boolean(config.naive)
 }

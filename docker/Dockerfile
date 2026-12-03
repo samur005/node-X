@@ -151,6 +151,37 @@ RUN apt-get update \
     && rm -rf /tmp/singbox "/tmp/${ARCHIVE}" /var/lib/apt/lists/*
 
 
+FROM debian:trixie-slim AS mita
+
+# Official enfein/mieru server release (GPL-3.0), installed unmodified as
+# /usr/local/bin/mita. Remnawave X runs it as a separate process for its
+# mieru integration; checksums are the upstream .sha256.txt values.
+ARG MITA_VERSION=3.40.0
+ARG MITA_AMD64_SHA256=635dc431d5847cbd9567ed525ea55cc924949785617c6a5396bdd694917342a7
+ARG MITA_ARM64_SHA256=98d349cc21ea4d4a79a31c25eabdd39af4a7f6f3cf9f7d7a0a3eebda9ab70d76
+# The tarball carries only the binary; the GPL-3.0 text comes from the same tag.
+ARG MITA_LICENSE_SHA256=3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986
+ARG TARGETARCH
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl \
+    && case "${TARGETARCH}" in \
+        amd64) ARCHIVE="mita_${MITA_VERSION}_linux_amd64.tar.gz"; SHA="${MITA_AMD64_SHA256}" ;; \
+        arm64) ARCHIVE="mita_${MITA_VERSION}_linux_arm64.tar.gz"; SHA="${MITA_ARM64_SHA256}" ;; \
+        *) echo "unsupported TARGETARCH=${TARGETARCH}" >&2; exit 1 ;; \
+    esac \
+    && curl -fsSL -o "/tmp/${ARCHIVE}" \
+        "https://github.com/enfein/mieru/releases/download/v${MITA_VERSION}/${ARCHIVE}" \
+    && echo "${SHA}  /tmp/${ARCHIVE}" | sha256sum -c - \
+    && mkdir -p /tmp/mita /out \
+    && tar -xzf "/tmp/${ARCHIVE}" -C /tmp/mita \
+    && install -m 755 /tmp/mita/mita /out/mita \
+    && curl -fsSL -o /out/LICENSE \
+        "https://raw.githubusercontent.com/enfein/mieru/v${MITA_VERSION}/LICENSE" \
+    && echo "${MITA_LICENSE_SHA256}  /out/LICENSE" | sha256sum -c - \
+    && rm -rf /tmp/mita "/tmp/${ARCHIVE}" /var/lib/apt/lists/*
+
+
 FROM scratch AS integration-bin
 
 
@@ -159,7 +190,7 @@ FROM node:24.22-trixie-slim
 ARG S6_OVERLAY_VERSION=3.2.3.2
 
 LABEL org.opencontainers.image.title="Remnawave X Node"
-LABEL org.opencontainers.image.description="Remnawave X Node with built-in XRay Core, qWDTT, AmneziaWG, olcRTC and official sing-box sidecars"
+LABEL org.opencontainers.image.description="Remnawave X Node with built-in XRay Core, qWDTT, AmneziaWG, olcRTC, official sing-box and official mieru (mita) sidecars"
 LABEL org.opencontainers.image.url="https://github.com/samur005/node-X"
 LABEL org.opencontainers.image.source="https://github.com/samur005/node-X"
 LABEL org.opencontainers.image.vendor="Remnawave X"
@@ -183,6 +214,8 @@ COPY --from=olcrtc /out/NOTICE /usr/local/share/licenses/olcrtc/NOTICE
 COPY --from=singbox /out/sing-box /usr/local/bin/sing-box
 COPY --from=singbox /out/LICENSE /usr/local/share/licenses/sing-box/LICENSE
 COPY --from=singbox /out/libcronet.so /usr/local/lib/libcronet.so
+COPY --from=mita /out/mita /usr/local/bin/mita
+COPY --from=mita /out/LICENSE /usr/local/share/licenses/mieru/LICENSE
 
 COPY docker/rootfs/ /
 
@@ -195,8 +228,8 @@ RUN apt-get update \
     && xz -dc /tmp/s6-noarch.tar.xz | tar -C / -xpf - \
     && xz -dc /tmp/s6-arch.tar.xz | tar -C / -xpf - \
     && rm -f /tmp/s6-noarch.tar.xz /tmp/s6-arch.tar.xz \
-    && mkdir -p /var/log/xray /var/lib/remnawave/qwdtt /var/lib/remnawave/awg /var/lib/remnawave/olcrtc /var/lib/remnawave/singbox \
-    && chmod 700 /var/lib/remnawave/qwdtt /var/lib/remnawave/awg /var/lib/remnawave/olcrtc /var/lib/remnawave/singbox \
+    && mkdir -p /var/log/xray /var/lib/remnawave/qwdtt /var/lib/remnawave/awg /var/lib/remnawave/olcrtc /var/lib/remnawave/singbox /var/lib/remnawave/mieru \
+    && chmod 700 /var/lib/remnawave/qwdtt /var/lib/remnawave/awg /var/lib/remnawave/olcrtc /var/lib/remnawave/singbox /var/lib/remnawave/mieru \
     && echo /usr/local/lib > /etc/ld.so.conf.d/sing-box.conf \
     && ldconfig \
     && chmod +x /etc/s6-overlay/scripts/init-env.sh \
@@ -213,7 +246,7 @@ RUN apt-get update \
         /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
         /usr/local/include/node
 
-ARG INTEGRATIONS="qwdtt,awg,olcrtc,singbox"
+ARG INTEGRATIONS="qwdtt,awg,olcrtc,singbox,mieru"
 
 RUN --mount=type=bind,source=docker/integrations,target=/mnt/integrations \
     --mount=type=bind,from=integration-bin,target=/mnt/bin \

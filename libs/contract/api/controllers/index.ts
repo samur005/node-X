@@ -6,3 +6,4 @@ export * from './qwdtt';
 export * from './awg';
 export * from './olcrtc';
 export * from './singbox';
+export * from './mieru';
