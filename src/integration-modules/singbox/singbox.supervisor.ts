@@ -6,18 +6,24 @@ import process from 'node:process';
 
 import { Injectable, Logger, OnApplicationShutdown } from '@nestjs/common';
 
-import { materializeAnytlsTls, DEFAULT_SINGBOX_CONFIG_DIR } from './singbox.certs';
+import {
+    DEFAULT_SINGBOX_CONFIG_DIR,
+    materializeAnytlsTls,
+    materializeNaiveTls,
+} from './singbox.certs';
 import { buildSingboxConfig } from './singbox.config';
-import { checkTcpPortFree } from './singbox.port';
+import { checkTcpPortFree, checkUdpPortFree } from './singbox.port';
 import {
     hasActiveInbounds,
     type ISingboxSidecarConfig,
     type ISingboxStatus,
     validateListenPort,
+    validateNaiveListenPort,
 } from './singbox.types';
 
 export const DEFAULT_SINGBOX_BIN = '/usr/local/bin/sing-box';
 export const ENV_SINGBOX_BIN = 'SINGBOX_BIN';
+export const ENV_SINGBOX_CONFIG_DIR = 'SINGBOX_CONFIG_DIR';
 
 const MAX_LOG_LINES = 500;
 const STOP_GRACE_MS = 5_000;
@@ -91,7 +97,7 @@ export class SingboxSupervisorService implements OnApplicationShutdown {
     public async reconcile(config: ISingboxSidecarConfig): Promise<{ error: string | null }> {
         this.enabled = config.enabled;
         this.lastConfig = config;
-        this.configDir = DEFAULT_SINGBOX_CONFIG_DIR;
+        this.configDir = process.env[ENV_SINGBOX_CONFIG_DIR]?.trim() || DEFAULT_SINGBOX_CONFIG_DIR;
 
         if (!config.enabled || !hasActiveInbounds(config)) {
             await this.stop();
@@ -108,7 +114,18 @@ export class SingboxSupervisorService implements OnApplicationShutdown {
         }
 
         try {
-            const prepared = await this.prepare(config);
+            // While our own sing-box runs, its listeners hold the ports, so a
+            // probe would report them as "already in use" on every re-sync.
+            // Probe only when nothing of ours is listening.
+            let prepared = await this.prepare(config, !this.isRunning());
+            if (
+                !prepared.error &&
+                this.isRunning() &&
+                this.configFingerprint !== prepared.fingerprint
+            ) {
+                await this.stop();
+                prepared = await this.prepare(config, true);
+            }
             if (prepared.error) {
                 this.lastError = prepared.error;
                 this.inboundStatus = prepared.inbounds;
@@ -117,10 +134,6 @@ export class SingboxSupervisorService implements OnApplicationShutdown {
             }
             this.inboundStatus = prepared.inbounds;
 
-            const changed = this.configFingerprint !== prepared.fingerprint;
-            if (this.isRunning() && changed) {
-                await this.stop();
-            }
             if (this.isRunning()) {
                 this.lastError = '';
                 this.failStreak = 0;
@@ -151,7 +164,10 @@ export class SingboxSupervisorService implements OnApplicationShutdown {
         await this.stop();
     }
 
-    private async prepare(config: ISingboxSidecarConfig): Promise<{
+    private async prepare(
+        config: ISingboxSidecarConfig,
+        probePorts: boolean,
+    ): Promise<{
         error: string | null;
         configPath: string;
         fingerprint: string;
@@ -161,6 +177,7 @@ export class SingboxSupervisorService implements OnApplicationShutdown {
         await mkdir(this.configDir, { recursive: true, mode: 0o700 });
 
         let tlsPaths: { certificatePath: string; keyPath: string } | undefined;
+        let naiveTlsPaths: { certificatePath: string; keyPath: string } | undefined;
         if (config.anytls) {
             const portError = validateListenPort(config.anytls.listenPort);
             if (portError) {
@@ -172,7 +189,9 @@ export class SingboxSupervisorService implements OnApplicationShutdown {
                 };
                 return { error: portError, configPath: '', fingerprint: '', inbounds };
             }
-            await checkTcpPortFree(config.anytls.listenPort, config.anytls.listen);
+            if (probePorts) {
+                await checkTcpPortFree(config.anytls.listenPort, config.anytls.listen);
+            }
             tlsPaths = await materializeAnytlsTls(config.anytls, this.configDir);
             inbounds.anytls = {
                 listenPort: config.anytls.listenPort,
@@ -181,10 +200,50 @@ export class SingboxSupervisorService implements OnApplicationShutdown {
             };
         }
 
-        const built = buildSingboxConfig(config, tlsPaths);
+        if (config.naive) {
+            const naive = config.naive;
+            const status = {
+                listenPort: naive.listenPort,
+                network: naive.network,
+                users: naive.users.length,
+                tls: false,
+            };
+            const fail = (message: string) => {
+                inbounds.naive = { ...status, error: message };
+                return { error: message, configPath: '', fingerprint: '', inbounds };
+            };
+            const portError = validateNaiveListenPort(naive.listenPort);
+            if (portError) {
+                return fail(portError);
+            }
+            if (
+                config.anytls &&
+                config.anytls.listenPort === naive.listenPort &&
+                naive.network !== 'udp'
+            ) {
+                return fail(`TCP port ${naive.listenPort} is already used by the AnyTLS inbound`);
+            }
+            try {
+                if (probePorts && naive.network !== 'udp') {
+                    await checkTcpPortFree(naive.listenPort, naive.listen);
+                }
+                if (probePorts && naive.network !== 'tcp') {
+                    await checkUdpPortFree(naive.listenPort, naive.listen);
+                }
+                naiveTlsPaths = await materializeNaiveTls(naive, this.configDir);
+            } catch (error) {
+                return fail(error instanceof Error ? error.message : String(error));
+            }
+            inbounds.naive = { ...status, tls: true };
+        }
+
+        const built = buildSingboxConfig(config, tlsPaths, naiveTlsPaths);
         if (built.error) {
             if (inbounds.anytls) {
                 inbounds.anytls.error = built.error;
+            }
+            if (inbounds.naive) {
+                inbounds.naive.error = built.error;
             }
             return { error: built.error, configPath: '', fingerprint: '', inbounds };
         }
