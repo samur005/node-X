@@ -25,6 +25,48 @@ has an `anytls` and a `naive` section; either may be `null`.
   node-local files, or a self-signed certificate (test use only: real naive
   clients expect a valid certificate).
 
+### naive: certificate auto-discovery (`tls.auto`)
+
+With `tls: { enabled: true, auto: true, serverName?, autoDomains? }` the node
+looks for an existing certificate instead of receiving one:
+
+- Names: `serverName` (SNI) first, then `autoDomains` (the panel sends the
+  public host names of this node). IP addresses are never matched.
+- Where (in this order; `SINGBOX_CERT_SEARCH_PATHS=/a:/b` is searched first):
+  `/etc/letsencrypt/live` (certbot, also what remnawave-reverse-proxy uses,
+  wildcard and `-0001` lineages included), `/root/.acme.sh` and `~/.acme.sh`
+  (`<domain>/`, `<domain>_ecc/`), `/acme.sh`, Caddy storage
+  (`/var/lib/caddy/.local/share/caddy/certificates`,
+  `/root/.local/share/caddy/certificates`, `/data/caddy/certificates`,
+  `/var/lib/remnawave/caddy-data/caddy/certificates`), `/etc/nginx/ssl`,
+  `/etc/remnawave/certs`, `/var/lib/remnawave/certs`.
+- Rules: exact DNS SAN beats a wildcard (`*.parent` covers one label); expired
+  and not-yet-valid certificates are skipped; the private key must belong to
+  the certificate (public keys compared); longest validity wins, then a full
+  chain over a bare leaf.
+- No fallback: when nothing matches, the naive inbound is not started and
+  the sync / status report why (what was searched, what was skipped). If
+  AnyTLS is enabled it keeps running without naive.
+- Renewals: files are re-read when mtime/size change; the lookup runs on every
+  sync and every 6 h (`SINGBOX_CERT_RECHECK_MS`). sing-box is restarted only
+  when the chosen file or its content changed.
+- Status `inbounds.naive.certificate`: chosen `certificatePath`, `keyPath`,
+  matched `domain`, `wildcard`, `notAfter`, `subject`, `issuer` (never key
+  contents).
+
+node-X runs in Docker, so the certificate directory must be mounted into the
+container, read-only is enough. `/etc/letsencrypt/live` holds symlinks into
+`archive/`, so mount the whole directory:
+
+```yaml
+services:
+  remnanode:
+    volumes:
+      - /etc/letsencrypt:/etc/letsencrypt:ro
+      # acme.sh:  - /root/.acme.sh:/root/.acme.sh:ro
+      # Caddy (same compose file): - caddy_data:/var/lib/remnawave/caddy-data:ro
+```
+
 Both inbounds egress `direct`, but a client cannot reach the node's loopback
 or private networks: a `resolve` rule followed by `ip_is_private` -> `reject`,
 scoped to the `anytls-in` and `naive-in` tags (a local DNS server is added for

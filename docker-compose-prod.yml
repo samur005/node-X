@@ -16,3 +16,7 @@ services:
     environment:
       - NODE_PORT=2222
       - SECRET_KEY=""
+    # naive "auto" certificate source: the node looks for certbot / acme.sh /
+    # Caddy certificates, so mount their directory read-only, e.g.
+    # volumes:
+    #   - /etc/letsencrypt:/etc/letsencrypt:ro
