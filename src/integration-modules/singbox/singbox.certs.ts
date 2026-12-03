@@ -1,12 +1,14 @@
 /**
  * Materialise AnyTLS and naive certificates for sing-box: panel PEM, node-local
- * files, or a self-signed cert generated with openssl.
+ * files, a certificate found on the node (naive tls.auto, see
+ * singbox.autocert.ts), or a self-signed cert generated with openssl.
  */
 
 import { spawn } from 'node:child_process';
 import { access, chmod, mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { discoverCertificate, type IAutoCertCandidate } from './singbox.autocert';
 import {
     DEFAULT_NAIVE_SELF_SIGNED_SNI,
     DEFAULT_SELF_SIGNED_SNI,
@@ -20,6 +22,8 @@ export const DEFAULT_SINGBOX_CONFIG_DIR = '/var/lib/remnawave/singbox';
 export interface ISingboxTlsFiles {
     certificatePath: string;
     keyPath: string;
+    /** Set when the certificate was discovered on the node (tls.auto). */
+    auto?: IAutoCertCandidate;
 }
 
 interface ITlsKind {
@@ -49,10 +53,25 @@ export function materializeAnytlsTls(
     return materializeTls(inbound.tls, configDir, ANYTLS_KIND);
 }
 
-export function materializeNaiveTls(
+export async function materializeNaiveTls(
     inbound: ISingboxNaiveInbound,
     configDir: string,
+    discover: typeof discoverCertificate = discoverCertificate,
 ): Promise<ISingboxTlsFiles> {
+    if (inbound.tls.auto) {
+        // Never falls back to PEM, files or self-signed: a silently
+        // self-signed naive listener would just fail every client.
+        const wanted = [inbound.tls.serverName ?? '', ...(inbound.tls.autoDomains ?? [])];
+        const result = await discover(wanted);
+        if (!result.chosen) {
+            throw new Error(`naive: ${result.error ?? 'no certificate found on the node'}`);
+        }
+        return {
+            certificatePath: result.chosen.certificatePath,
+            keyPath: result.chosen.keyPath,
+            auto: result.chosen,
+        };
+    }
     return materializeTls(inbound.tls, configDir, NAIVE_KIND);
 }
 

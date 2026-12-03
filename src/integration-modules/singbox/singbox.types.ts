@@ -67,6 +67,12 @@ export interface ISingboxTls {
     key?: string;
     certificatePath?: string;
     keyPath?: string;
+    /**
+     * naive only: find an existing certificate on the node for serverName /
+     * autoDomains (certbot, acme.sh, Caddy, ...). No self-signed fallback.
+     */
+    auto?: boolean;
+    autoDomains?: string[];
 }
 
 export type ISingboxAnytlsTls = ISingboxTls;
@@ -107,11 +113,23 @@ export interface ISingboxAnytlsInboundStatus {
     error?: string;
 }
 
+export interface ISingboxCertificateStatus {
+    source: 'auto';
+    certificatePath: string;
+    keyPath: string;
+    domain: string;
+    wildcard: boolean;
+    notAfter: string;
+    subject: string;
+    issuer: string;
+}
+
 export interface ISingboxNaiveInboundStatus {
     listenPort: number;
     network: TNaiveNetwork;
     users: number;
     tls: boolean;
+    certificate?: ISingboxCertificateStatus;
     error?: string;
 }
 
@@ -226,6 +244,16 @@ function sanitizeTls(value: unknown): ISingboxTls {
     }
     if (keyPath) {
         tls.keyPath = keyPath;
+    }
+    if (row.auto === true) {
+        tls.auto = true;
+        const domains = (asStringArray(row.autoDomains) ?? [])
+            .map((item) => item.trim())
+            .filter(Boolean)
+            .slice(0, 16);
+        if (domains.length > 0) {
+            tls.autoDomains = [...new Set(domains)];
+        }
     }
     return tls;
 }

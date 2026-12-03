@@ -8,6 +8,7 @@ import { Injectable, Logger, OnApplicationShutdown } from '@nestjs/common';
 
 import {
     DEFAULT_SINGBOX_CONFIG_DIR,
+    type ISingboxTlsFiles,
     materializeAnytlsTls,
     materializeNaiveTls,
 } from './singbox.certs';
@@ -31,6 +32,9 @@ const STOP_FORCE_MS = 2_000;
 const RESTART_DELAY_MS = 5_000;
 const START_PROBE_MS = 800;
 const PINNED_VERSION = '1.14.7';
+/** How often a node-discovered (tls.auto) certificate is re-checked for renewals. */
+export const ENV_SINGBOX_CERT_RECHECK_MS = 'SINGBOX_CERT_RECHECK_MS';
+const DEFAULT_CERT_RECHECK_MS = 6 * 60 * 60 * 1000;
 
 @Injectable()
 export class SingboxSupervisorService implements OnApplicationShutdown {
@@ -50,6 +54,7 @@ export class SingboxSupervisorService implements OnApplicationShutdown {
     private readonly logs: string[] = [];
     private stopping = false;
     private lastConfig: ISingboxSidecarConfig | null = null;
+    private certRecheckTimer: NodeJS.Timeout | null = null;
 
     public binaryPath(): string {
         const fromEnv = process.env[ENV_SINGBOX_BIN]?.trim();
@@ -99,6 +104,8 @@ export class SingboxSupervisorService implements OnApplicationShutdown {
         this.lastConfig = config;
         this.configDir = process.env[ENV_SINGBOX_CONFIG_DIR]?.trim() || DEFAULT_SINGBOX_CONFIG_DIR;
 
+        this.scheduleCertRecheck(config);
+
         if (!config.enabled || !hasActiveInbounds(config)) {
             await this.stop();
             this.inboundStatus = {};
@@ -135,9 +142,9 @@ export class SingboxSupervisorService implements OnApplicationShutdown {
             this.inboundStatus = prepared.inbounds;
 
             if (this.isRunning()) {
-                this.lastError = '';
+                this.lastError = prepared.warning ?? '';
                 this.failStreak = 0;
-                return { error: null };
+                return { error: prepared.warning };
             }
 
             const startError = await this.start(prepared.configPath);
@@ -147,9 +154,9 @@ export class SingboxSupervisorService implements OnApplicationShutdown {
                 return { error: startError };
             }
             this.configFingerprint = prepared.fingerprint;
-            this.lastError = '';
+            this.lastError = prepared.warning ?? '';
             this.failStreak = 0;
-            return { error: null };
+            return { error: prepared.warning };
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
             this.lastError = message;
@@ -161,7 +168,36 @@ export class SingboxSupervisorService implements OnApplicationShutdown {
     }
 
     public async onApplicationShutdown(): Promise<void> {
+        this.clearCertRecheck();
         await this.stop();
+    }
+
+    /**
+     * Renewals (certbot, acme.sh, Caddy) happen without a panel sync, so a
+     * node-discovered certificate is looked up again periodically. reconcile
+     * restarts sing-box only when the chosen file or its content changed.
+     */
+    private scheduleCertRecheck(config: ISingboxSidecarConfig): void {
+        this.clearCertRecheck();
+        if (!config.enabled || !config.naive?.tls.auto) {
+            return;
+        }
+        const fromEnv = Number(process.env[ENV_SINGBOX_CERT_RECHECK_MS]);
+        const every =
+            Number.isFinite(fromEnv) && fromEnv >= 1000 ? fromEnv : DEFAULT_CERT_RECHECK_MS;
+        this.certRecheckTimer = setInterval(() => {
+            if (this.lastConfig === config) {
+                void this.reconcile(config);
+            }
+        }, every);
+        this.certRecheckTimer.unref();
+    }
+
+    private clearCertRecheck(): void {
+        if (this.certRecheckTimer) {
+            clearInterval(this.certRecheckTimer);
+            this.certRecheckTimer = null;
+        }
     }
 
     private async prepare(
@@ -169,6 +205,8 @@ export class SingboxSupervisorService implements OnApplicationShutdown {
         probePorts: boolean,
     ): Promise<{
         error: string | null;
+        /** naive was left out (auto certificate not found) while AnyTLS still runs. */
+        warning: string | null;
         configPath: string;
         fingerprint: string;
         inbounds: ISingboxStatus['inbounds'];
@@ -177,7 +215,9 @@ export class SingboxSupervisorService implements OnApplicationShutdown {
         await mkdir(this.configDir, { recursive: true, mode: 0o700 });
 
         let tlsPaths: { certificatePath: string; keyPath: string } | undefined;
-        let naiveTlsPaths: { certificatePath: string; keyPath: string } | undefined;
+        let naiveTlsPaths: ISingboxTlsFiles | undefined;
+        let naiveWarning: string | null = null;
+        let certFingerprint = '';
         if (config.anytls) {
             const portError = validateListenPort(config.anytls.listenPort);
             if (portError) {
@@ -187,7 +227,13 @@ export class SingboxSupervisorService implements OnApplicationShutdown {
                     tls: false,
                     error: portError,
                 };
-                return { error: portError, configPath: '', fingerprint: '', inbounds };
+                return {
+                    error: portError,
+                    warning: null,
+                    configPath: '',
+                    fingerprint: '',
+                    inbounds,
+                };
             }
             if (probePorts) {
                 await checkTcpPortFree(config.anytls.listenPort, config.anytls.listen);
@@ -210,7 +256,7 @@ export class SingboxSupervisorService implements OnApplicationShutdown {
             };
             const fail = (message: string) => {
                 inbounds.naive = { ...status, error: message };
-                return { error: message, configPath: '', fingerprint: '', inbounds };
+                return { error: message, warning: null, configPath: '', fingerprint: '', inbounds };
             };
             const portError = validateNaiveListenPort(naive.listenPort);
             if (portError) {
@@ -230,14 +276,42 @@ export class SingboxSupervisorService implements OnApplicationShutdown {
                 if (probePorts && naive.network !== 'tcp') {
                     await checkUdpPortFree(naive.listenPort, naive.listen);
                 }
-                naiveTlsPaths = await materializeNaiveTls(naive, this.configDir);
             } catch (error) {
                 return fail(error instanceof Error ? error.message : String(error));
             }
-            inbounds.naive = { ...status, tls: true };
+            try {
+                naiveTlsPaths = await materializeNaiveTls(naive, this.configDir);
+            } catch (error) {
+                const message = error instanceof Error ? error.message : String(error);
+                if (!naive.tls.auto || !config.anytls) {
+                    return fail(message);
+                }
+                // No certificate found for naive: keep AnyTLS serving and
+                // report naive as down instead of taking both offline.
+                naiveWarning = message;
+                inbounds.naive = { ...status, error: message };
+            }
+            if (naiveTlsPaths) {
+                inbounds.naive = { ...status, tls: true };
+                if (naiveTlsPaths.auto) {
+                    const auto = naiveTlsPaths.auto;
+                    certFingerprint = `${auto.certificatePath}:${auto.keyPath}:${auto.fingerprint}`;
+                    inbounds.naive.certificate = {
+                        source: 'auto',
+                        certificatePath: auto.certificatePath,
+                        keyPath: auto.keyPath,
+                        domain: auto.domain,
+                        wildcard: auto.wildcard,
+                        notAfter: auto.notAfter,
+                        subject: auto.subject,
+                        issuer: auto.issuer,
+                    };
+                }
+            }
         }
 
-        const built = buildSingboxConfig(config, tlsPaths, naiveTlsPaths);
+        const effective = naiveWarning ? { ...config, naive: null } : config;
+        const built = buildSingboxConfig(effective, tlsPaths, naiveTlsPaths);
         if (built.error) {
             if (inbounds.anytls) {
                 inbounds.anytls.error = built.error;
@@ -245,7 +319,7 @@ export class SingboxSupervisorService implements OnApplicationShutdown {
             if (inbounds.naive) {
                 inbounds.naive.error = built.error;
             }
-            return { error: built.error, configPath: '', fingerprint: '', inbounds };
+            return { error: built.error, warning: null, configPath: '', fingerprint: '', inbounds };
         }
 
         const configPath = path.join(this.configDir, 'config.json');
@@ -253,8 +327,10 @@ export class SingboxSupervisorService implements OnApplicationShutdown {
         await writeFile(configPath, serialized, { mode: 0o600 });
         return {
             error: null,
+            warning: naiveWarning,
             configPath,
-            fingerprint: serialized,
+            // A renewed certificate under the same path still restarts sing-box.
+            fingerprint: certFingerprint ? `${serialized}#cert ${certFingerprint}\n` : serialized,
             inbounds,
         };
     }
