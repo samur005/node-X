@@ -1,5 +1,6 @@
-import { describe, expect, test } from 'bun:test';
+import assert from 'node:assert/strict';
 import { createServer } from 'node:net';
+import { describe, it } from 'node:test';
 
 import { buildSingboxConfig } from './singbox.config';
 import { checkTcpPortFree } from './singbox.port';
@@ -30,33 +31,41 @@ function anytlsPayload(overrides: Record<string, unknown> = {}) {
 }
 
 describe('sing-box config generation', () => {
-    test('emits one anytls inbound and a direct outbound, never on :443', () => {
-        expect(validateListenPort(443)).toMatch(/reserved for Xray/);
-        expect(validateListenPort(56010)).toBeNull();
+    it('emits one anytls inbound and a direct outbound, never on :443', () => {
+        assert.match(validateListenPort(443) ?? '', /reserved for Xray/);
+        assert.equal(validateListenPort(56010), null);
 
         const { config, error } = buildSingboxConfig(sanitizeSingboxSyncRequest(anytlsPayload()));
-        expect(error).toBeNull();
+        assert.equal(error, null);
         const inbounds = config.inbounds as Record<string, unknown>[];
-        expect(inbounds).toHaveLength(1);
-        expect(inbounds[0]).toMatchObject({
-            type: 'anytls',
-            tag: 'anytls-in',
-            listen: '0.0.0.0',
-            listen_port: 56010,
-        });
-        expect(inbounds[0].users).toEqual(users);
-        expect(inbounds[0].padding_scheme[0]).toBe('stop=8');
+        assert.equal(inbounds.length, 1);
+        assert.deepEqual(
+            {
+                type: inbounds[0].type,
+                tag: inbounds[0].tag,
+                listen: inbounds[0].listen,
+                listen_port: inbounds[0].listen_port,
+            },
+            {
+                type: 'anytls',
+                tag: 'anytls-in',
+                listen: '0.0.0.0',
+                listen_port: 56010,
+            },
+        );
+        assert.deepEqual(inbounds[0].users, users);
+        assert.equal((inbounds[0].padding_scheme as string[])[0], 'stop=8');
         const tls = inbounds[0].tls as Record<string, unknown>;
-        expect(tls.enabled).toBe(true);
-        expect(tls.server_name).toBe('de.example.com');
-        expect(tls.certificate_path).toBe('/var/lib/remnawave/singbox/anytls-cert.pem');
-        expect(tls.alpn).toEqual(['h2', 'http/1.1']);
-        expect(JSON.stringify(config)).not.toContain('mieru');
-        expect(JSON.stringify(config)).not.toContain('naive');
-        expect((config.outbounds as { type: string }[])[0].type).toBe('direct');
+        assert.equal(tls.enabled, true);
+        assert.equal(tls.server_name, 'de.example.com');
+        assert.equal(tls.certificate_path, '/var/lib/remnawave/singbox/anytls-cert.pem');
+        assert.deepEqual(tls.alpn, ['h2', 'http/1.1']);
+        assert.ok(!JSON.stringify(config).includes('mieru'));
+        assert.ok(!JSON.stringify(config).includes('naive'));
+        assert.equal((config.outbounds as { type: string }[])[0].type, 'direct');
     });
 
-    test('rejects port 443 and refuses to start with no inbound', () => {
+    it('rejects port 443 and refuses to start with no inbound', () => {
         const bad = buildSingboxConfig(
             sanitizeSingboxSyncRequest(
                 anytlsPayload({
@@ -64,12 +73,12 @@ describe('sing-box config generation', () => {
                 }),
             ),
         );
-        expect(bad.error).toMatch(/reserved for Xray/);
+        assert.match(bad.error ?? '', /reserved for Xray/);
         const empty = buildSingboxConfig({ enabled: true, anytls: null });
-        expect(empty.error).toMatch(/no sing-box inbounds/);
+        assert.match(empty.error ?? '', /no sing-box inbounds/);
     });
 
-    test('uses supervisor-written PEM paths when they are supplied', () => {
+    it('uses supervisor-written PEM paths when they are supplied', () => {
         const { config, error } = buildSingboxConfig(
             sanitizeSingboxSyncRequest(
                 anytlsPayload({
@@ -81,18 +90,18 @@ describe('sing-box config generation', () => {
                 keyPath: '/tmp/anytls-key.pem',
             },
         );
-        expect(error).toBeNull();
+        assert.equal(error, null);
         const tls = (config.inbounds as Record<string, unknown>[])[0].tls as Record<
             string,
             unknown
         >;
-        expect(tls.certificate_path).toBe('/tmp/anytls-cert.pem');
-        expect(tls.key_path).toBe('/tmp/anytls-key.pem');
-        expect(tls.certificate).toBeUndefined();
-        expect(tls.key).toBeUndefined();
+        assert.equal(tls.certificate_path, '/tmp/anytls-cert.pem');
+        assert.equal(tls.key_path, '/tmp/anytls-key.pem');
+        assert.equal(tls.certificate, undefined);
+        assert.equal(tls.key, undefined);
     });
 
-    test('drops users that are missing a name or password', () => {
+    it('drops users that are missing a name or password', () => {
         const sanitized = sanitizeSingboxSyncRequest(
             anytlsPayload({
                 users: [
@@ -102,12 +111,12 @@ describe('sing-box config generation', () => {
                 ],
             }),
         );
-        expect(sanitized.anytls?.users).toEqual([{ name: 'alice', password: 'secret' }]);
+        assert.deepEqual(sanitized.anytls?.users, [{ name: 'alice', password: 'secret' }]);
     });
 });
 
 describe('TCP port conflict', () => {
-    test('fails clearly when the chosen port is already taken', async () => {
+    it('fails clearly when the chosen port is already taken', async () => {
         const server = createServer();
         await new Promise<void>((resolve, reject) => {
             server.once('error', reject);
@@ -119,9 +128,9 @@ describe('TCP port conflict', () => {
             throw new Error('expected a TCP address');
         }
         try {
-            await expect(checkTcpPortFree(address.port, '127.0.0.1')).rejects.toThrow(
-                `TCP port ${address.port} is already in use`,
-            );
+            await assert.rejects(checkTcpPortFree(address.port, '127.0.0.1'), {
+                message: `TCP port ${address.port} is already in use`,
+            });
         } finally {
             await new Promise<void>((resolve) => server.close(() => resolve()));
         }
