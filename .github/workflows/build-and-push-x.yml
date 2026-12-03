@@ -2,6 +2,8 @@ name: Build and push node-x
 
 on:
   push:
+    branches:
+      - main
     tags:
       - '*-x.*'
 
@@ -11,6 +13,9 @@ permissions:
 
 env:
   GHCR_IMAGE: ghcr.io/samur005/node-x
+  # Version tag pushed for builds from main; bump it with every release.
+  # Builds from a `*-x.*` git tag use the tag name instead.
+  VERSION_TAG: 3.4.6-x.5
 
 jobs:
   build-docker-images:
@@ -92,12 +97,12 @@ jobs:
         working-directory: ${{ runner.temp }}/digests
         run: |
           docker buildx imagetools create \
-            -t ${{ env.GHCR_IMAGE }}:${{ github.ref_name }} \
+            -t ${{ env.GHCR_IMAGE }}:${{ github.ref_type == 'tag' && github.ref_name || env.VERSION_TAG }} \
             -t ${{ env.GHCR_IMAGE }}:latest \
             $(printf '${{ env.GHCR_IMAGE }}@sha256:%s ' *)
 
       - name: Inspect image
-        run: docker buildx imagetools inspect ${{ env.GHCR_IMAGE }}:${{ github.ref_name }}
+        run: docker buildx imagetools inspect ${{ env.GHCR_IMAGE }}:${{ github.ref_type == 'tag' && github.ref_name || env.VERSION_TAG }}
 
       - name: Make GHCR package public
         env:
