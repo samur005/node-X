@@ -23,9 +23,12 @@ has an `anytls` and a `naive` section; either may be `null`.
   sing-box `username` / `password`. Optional `quicCongestionControl`
   (`bbr`, `cubic`, `reno`). TLS sources are the same as AnyTLS: panel PEM,
   node-local files, or a self-signed certificate (test use only: real naive
-  clients expect a valid certificate). Requests to private and loopback
-  addresses are rejected for the naive inbound (a `resolve` rule followed by
-  `ip_is_private` -> `reject`, scoped to the `naive-in` tag).
+  clients expect a valid certificate).
+
+Both inbounds egress `direct`, but a client cannot reach the node's loopback
+or private networks: a `resolve` rule followed by `ip_is_private` -> `reject`,
+scoped to the `anytls-in` and `naive-in` tags (a local DNS server is added for
+the resolve step). Before this, AnyTLS clients could reach loopback.
 
 mieru is not an inbound here: it is the official `mita` binary, supervised
 as its own sidecar. TrustTunnel, when added, will be a separate official binary too.

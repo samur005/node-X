@@ -16,6 +16,7 @@ import {
     validateNaiveListenPort,
 } from './singbox.types';
 
+export const ANYTLS_INBOUND_TAG = 'anytls-in';
 export const NAIVE_INBOUND_TAG = 'naive-in';
 
 export interface ISingboxWrittenTlsPaths {
@@ -52,15 +53,19 @@ export function buildSingboxConfig(
             return { config: emptyConfig(), error: built.error };
         }
         inbounds.push(built.inbound);
-        // A naive client could otherwise ask the node itself, or the node's
-        // private network, to open a connection ("direct" would allow it).
-        // The rule is scoped to the naive inbound: other inbounds keep their
-        // existing behaviour.
+    }
+
+    // A client of either inbound could otherwise ask the node itself, or the
+    // node's private network, to open a connection ("direct" would allow it):
+    // resolve the destination first, then reject private and loopback
+    // addresses. Scoped to our own inbound tags.
+    const guardedTags = inbounds.map((item) => String(item.tag));
+    if (guardedTags.length > 0) {
         extra.dns = { servers: [{ type: 'local', tag: 'local' }] };
         extra.route = {
             rules: [
-                { inbound: [NAIVE_INBOUND_TAG], action: 'resolve' },
-                { inbound: [NAIVE_INBOUND_TAG], ip_is_private: true, action: 'reject' },
+                { inbound: guardedTags, action: 'resolve' },
+                { inbound: guardedTags, ip_is_private: true, action: 'reject' },
             ],
             default_domain_resolver: 'local',
         };
@@ -133,7 +138,7 @@ function buildAnytlsInbound(
     return {
         inbound: {
             type: 'anytls',
-            tag: 'anytls-in',
+            tag: ANYTLS_INBOUND_TAG,
             listen,
             listen_port: inbound.listenPort,
             users: inbound.users.map((user) => ({

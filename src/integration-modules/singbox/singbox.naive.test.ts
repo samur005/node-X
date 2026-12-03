@@ -101,7 +101,7 @@ describe('sing-box naive inbound generation', () => {
         });
     });
 
-    it('coexists with AnyTLS in one config, and leaves an AnyTLS-only config alone', () => {
+    it('coexists with AnyTLS in one config, and guards an AnyTLS-only config too', () => {
         const both = buildSingboxConfig(
             sanitizeSingboxSyncRequest({
                 enabled: true,
@@ -130,8 +130,18 @@ describe('sing-box naive inbound generation', () => {
                 },
             }),
         );
-        assert.equal(only.config.route, undefined);
-        assert.equal(only.config.dns, undefined);
+        // AnyTLS gets the same private / loopback guard, scoped to its own tag.
+        const onlyRoute = only.config.route as { rules: Record<string, unknown>[] };
+        assert.deepEqual(onlyRoute.rules, [
+            { inbound: ['anytls-in'], action: 'resolve' },
+            { inbound: ['anytls-in'], ip_is_private: true, action: 'reject' },
+        ]);
+        const bothRoute = both.config.route as { rules: Record<string, unknown>[] };
+        assert.deepEqual(bothRoute.rules[1], {
+            inbound: ['anytls-in', 'naive-in'],
+            ip_is_private: true,
+            action: 'reject',
+        });
     });
 
     it('needs users and a certificate', () => {
