@@ -53,7 +53,9 @@ describe('sing-box config generation', () => {
                 listen_port: 56010,
             },
         );
-        assert.deepEqual(inbounds[0].users, users);
+        // AnyTLS auth is password-only; the name is the stats label (see singbox.stats.ts).
+        assert.deepEqual(inbounds[0].users, [{ name: 'anytls:alice', password: 'secret' }]);
+        assert.equal(config.experimental, undefined);
         assert.equal((inbounds[0].padding_scheme as string[])[0], 'stop=8');
         const tls = inbounds[0].tls as Record<string, unknown>;
         assert.equal(tls.enabled, true);

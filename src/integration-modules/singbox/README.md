@@ -6,8 +6,11 @@ work is AGPL-3.0-only. sing-box itself is GPL-3.0-or-later with an additional
 restriction: a derivative may not use the name. We do not rebrand the executable
 or vendor its source as if it were our core.
 
-Pinned release: **v1.14.7** (linux-amd64 / linux-arm64 official tarballs, SHA-256
-recorded in `docker/Dockerfile`).
+Pinned release: **v1.14.7**. The official linux-amd64 / linux-arm64 tarballs
+(SHA-256 in `docker/Dockerfile`) still provide LICENSE and `libcronet.so`; the
+executable is built in `docker/Dockerfile` from the unmodified v1.14.7 source
+(commit checked) with the upstream release tags of the linux purego variant
+plus `with_v2ray_api`, which official releases leave out (see Traffic).
 
 ## Inbounds
 
@@ -74,6 +77,29 @@ the resolve step). Before this, AnyTLS clients could reach loopback.
 
 mieru is not an inbound here: it is the official `mita` binary, supervised
 as its own sidecar. TrustTunnel, when added, will be a separate official binary too.
+
+## Traffic (per user)
+
+`GET /node/singbox/traffic` returns `{ statsSupported, users: [{ protocol:
+"anytls"|"naive", name, upBytes, downBytes }] }`.
+
+- Source: sing-box's official V2Ray API StatsService
+  (`experimental.v2ray_api`, gRPC on `127.0.0.1:56113`, override
+  `SINGBOX_STATS_LISTEN=127.0.0.1:PORT`). Every user of our inbounds is listed
+  in `stats.users`; sing-box counts `user>>>NAME>>>traffic>>>uplink|downlink`
+  (uplink = from the client).
+- AnyTLS users are written as `anytls:NAME` (AnyTLS auth is password-only,
+  the name is only a label) so a panel user's AnyTLS and naive counters stay
+  apart; naive usernames are the basic-auth login and are unchanged.
+- sing-box keeps counters in memory, and every config change restarts it. The
+  node reads the counters right before it stops sing-box and folds them into
+  its own totals, so the endpoint is cumulative for the node process lifetime
+  (same semantics as qWDTT / AWG / olcRTC; the panel charges the difference
+  and treats a lower value as a node restart).
+- A binary without the `with_v2ray_api` tag (`sing-box version` → `Tags:`),
+  e.g. a plain official release via `SINGBOX_BIN`, runs without the API and
+  reports `statsSupported: false`. If the stats port is taken, sing-box still
+  starts, without per-user counters (warning in the log).
 
 ## Files
 
