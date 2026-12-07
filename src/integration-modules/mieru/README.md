@@ -18,6 +18,15 @@ sing-box integration.
   `{ enabled, listen, listenPort, transport: "TCP"|"UDP", users: [{name, password}],
   mtu?, userHintIsMandatory?, trafficPattern?: { seed, unlockAll? } }`
 - `GET /node/mieru/status`: process, port, transport, user count, version, logs.
+- `GET /node/mieru/traffic`: `{ users: [{ name, upBytes, downBytes }] }`, from the
+  official `mita get metrics` (management socket, `users` section:
+  `UploadBytes` = client to server, `DownloadBytes` = server to client).
+  mita counts in memory; the node reads it again right before every mita stop
+  and keeps its own totals, so the values are cumulative for the node process
+  lifetime (same semantics as qWDTT / AWG / olcRTC). mita reloads a periodic
+  dump (`/var/lib/mita/metrics.pb`) at start; the node deletes it before every
+  start so counters are never charged twice (`MITA_METRICS_DUMP_FILE`
+  overrides the path).
 
 ## Runtime
 

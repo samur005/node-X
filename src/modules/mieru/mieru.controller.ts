@@ -24,4 +24,10 @@ export class MieruController {
         const response = await this.mieruService.status();
         return { response };
     }
+
+    @Get(MIERU_ROUTES.TRAFFIC)
+    public async traffic() {
+        const response = await this.mieruService.traffic();
+        return { response };
+    }
 }

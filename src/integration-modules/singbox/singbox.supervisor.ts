@@ -6,14 +6,23 @@ import process from 'node:process';
 
 import { Injectable, Logger, OnApplicationShutdown } from '@nestjs/common';
 
+import { SidecarTrafficAccumulator } from '../sidecar-traffic/sidecar-traffic.accumulator';
 import {
     DEFAULT_SINGBOX_CONFIG_DIR,
     type ISingboxTlsFiles,
     materializeAnytlsTls,
     materializeNaiveTls,
 } from './singbox.certs';
-import { buildSingboxConfig } from './singbox.config';
+import { buildSingboxConfig, type ISingboxStatsOptions } from './singbox.config';
 import { checkTcpPortFree, checkUdpPortFree } from './singbox.port';
+import {
+    type ISingboxUserCounter,
+    querySingboxStats,
+    singboxHasV2rayApi,
+    singboxStatsListen,
+    singboxUserCounters,
+    type TSingboxTrafficProtocol,
+} from './singbox.stats';
 import {
     hasActiveInbounds,
     type ISingboxSidecarConfig,
@@ -55,6 +64,11 @@ export class SingboxSupervisorService implements OnApplicationShutdown {
     private stopping = false;
     private lastConfig: ISingboxSidecarConfig | null = null;
     private certRecheckTimer: NodeJS.Timeout | null = null;
+    private readonly traffic = new SidecarTrafficAccumulator();
+    /** V2Ray API address of the running sing-box, null when it runs without stats. */
+    private statsListen: string | null = null;
+    private preparedStatsListen: string | null = null;
+    private v2rayApiCache: { binary: string; supported: boolean } | null = null;
 
     public binaryPath(): string {
         const fromEnv = process.env[ENV_SINGBOX_BIN]?.trim();
@@ -97,6 +111,64 @@ export class SingboxSupervisorService implements OnApplicationShutdown {
 
     public isRunning(): boolean {
         return Boolean(this.child?.pid) && this.child?.exitCode === null;
+    }
+
+    /**
+     * Per-user AnyTLS / naive bytes, cumulative since the node started (they
+     * survive sing-box restarts, see SidecarTrafficAccumulator). Empty when the
+     * sing-box binary has no with_v2ray_api build tag.
+     */
+    public async userTraffic(): Promise<ISingboxUserCounter[]> {
+        await this.pollStats();
+        return this.traffic.totals().map((entry) => {
+            const [protocol, name] = splitTrafficKey(entry.key);
+            return { protocol, name, upBytes: entry.upBytes, downBytes: entry.downBytes };
+        });
+    }
+
+    /** True when the configured sing-box binary was built with with_v2ray_api. */
+    public statsSupported(): boolean {
+        const binary = this.binaryPath();
+        if (this.v2rayApiCache?.binary === binary) {
+            return this.v2rayApiCache.supported;
+        }
+        let supported = false;
+        try {
+            const result = spawnSync(binary, ['version'], { encoding: 'utf8', timeout: 2_000 });
+            supported = singboxHasV2rayApi(`${result.stdout ?? ''}\n${result.stderr ?? ''}`);
+        } catch {
+            supported = false;
+        }
+        if (!supported) {
+            this.logger.warn(
+                `sing-box: ${binary} has no with_v2ray_api build tag, AnyTLS/naive traffic is not counted`,
+            );
+        }
+        this.v2rayApiCache = { binary, supported };
+        return supported;
+    }
+
+    private async pollStats(): Promise<void> {
+        const listen = this.statsListen;
+        if (!listen || !this.isRunning()) {
+            return;
+        }
+        const generation = this.traffic.generation;
+        try {
+            const stats = await querySingboxStats(listen);
+            this.traffic.observe(
+                singboxUserCounters(stats).map((entry) => ({
+                    key: trafficKey(entry.protocol, entry.name),
+                    upBytes: entry.upBytes,
+                    downBytes: entry.downBytes,
+                })),
+                generation,
+            );
+        } catch (error) {
+            this.logger.debug(
+                `sing-box: stats query failed: ${error instanceof Error ? error.message : String(error)}`,
+            );
+        }
     }
 
     public async reconcile(config: ISingboxSidecarConfig): Promise<{ error: string | null }> {
@@ -311,7 +383,9 @@ export class SingboxSupervisorService implements OnApplicationShutdown {
         }
 
         const effective = naiveWarning ? { ...config, naive: null } : config;
-        const built = buildSingboxConfig(effective, tlsPaths, naiveTlsPaths);
+        const stats = await this.statsOptions(probePorts);
+        const built = buildSingboxConfig(effective, tlsPaths, naiveTlsPaths, stats);
+        this.preparedStatsListen = stats && built.config.experimental ? stats.listen : null;
         if (built.error) {
             if (inbounds.anytls) {
                 inbounds.anytls.error = built.error;
@@ -335,6 +409,34 @@ export class SingboxSupervisorService implements OnApplicationShutdown {
         };
     }
 
+    /**
+     * The V2Ray API listens on loopback only. When the port is taken by
+     * something else, sing-box still starts, just without per-user stats.
+     */
+    private async statsOptions(probePorts: boolean): Promise<ISingboxStatsOptions | undefined> {
+        if (!this.statsSupported()) {
+            return undefined;
+        }
+        const listen = singboxStatsListen();
+        if (probePorts) {
+            const port = Number(listen.split(':')[1]);
+            try {
+                await checkTcpPortFree(port, '127.0.0.1');
+            } catch (error) {
+                this.logger.warn(
+                    `sing-box: stats API ${listen} unavailable (${
+                        error instanceof Error ? error.message : String(error)
+                    }), AnyTLS/naive traffic is not counted`,
+                );
+                return undefined;
+            }
+        } else if (this.isRunning() && !this.statsListen) {
+            // Keep the running process' choice so an unchanged config is not restarted.
+            return undefined;
+        }
+        return { listen };
+    }
+
     private async start(configPath: string): Promise<string | null> {
         const bin = this.binaryPath();
         if (!this.binaryFound()) {
@@ -351,6 +453,7 @@ export class SingboxSupervisorService implements OnApplicationShutdown {
         this.child = child;
         this.startedAt = Date.now();
         this.lastExit = '';
+        this.statsListen = this.preparedStatsListen;
 
         child.stdout?.on('data', (buf: Buffer) => this.capture(buf));
         child.stderr?.on('data', (buf: Buffer) => this.capture(buf));
@@ -361,9 +464,12 @@ export class SingboxSupervisorService implements OnApplicationShutdown {
 
         const earlyExit = this.waitForExit(child, START_PROBE_MS);
         child.on('exit', (code, signal) => {
+            // Its in-memory counters are gone; keep what it had counted.
+            this.traffic.newGeneration();
             if (this.child === child) {
                 this.child = null;
                 this.startedAt = null;
+                this.statsListen = null;
                 this.lastExit = signal ? `signal ${signal}` : `exit ${code ?? '?'}`;
                 if (!this.stopping) {
                     this.logger.warn(`sing-box: sidecar exited (${this.lastExit})`);
@@ -408,6 +514,8 @@ export class SingboxSupervisorService implements OnApplicationShutdown {
             this.child = null;
             return;
         }
+        // Last reading before the counters disappear with the process.
+        await this.pollStats();
         this.stopping = true;
         const pid = child.pid;
         const exited = new Promise<void>((resolve) => {
@@ -495,4 +603,14 @@ export class SingboxSupervisorService implements OnApplicationShutdown {
         }
         return result;
     }
+}
+
+function trafficKey(protocol: TSingboxTrafficProtocol, name: string): string {
+    return `${protocol}\u0000${name}`;
+}
+
+function splitTrafficKey(key: string): [TSingboxTrafficProtocol, string] {
+    const index = key.indexOf('\u0000');
+    const protocol = key.slice(0, index) === 'anytls' ? 'anytls' : 'naive';
+    return [protocol, key.slice(index + 1)];
 }

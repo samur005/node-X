@@ -119,22 +119,29 @@ RUN git clone --quiet --depth 1 --branch "${OLCRTC_VERSION}" \
 
 
 
-FROM debian:trixie-slim AS singbox
+FROM --platform=$BUILDPLATFORM golang:1.26-bookworm AS singbox
 
-# Official SagerNet/sing-box release, installed unmodified as
-# /usr/local/bin/sing-box (GPL-3.0-or-later, additional name restriction:
-# a derivative may not use the name). Remnawave X calls this the
-# "Remnawave X sing-box integration"; the executable keeps the upstream name.
-# libcronet.so ships in the official tarball for the later naive inbound
-# and is optional for AnyTLS.
+# SagerNet/sing-box (GPL-3.0-or-later, additional name restriction: a
+# derivative may not use the name). Remnawave X calls this the "Remnawave X
+# sing-box integration"; the executable keeps the upstream name.
+#
+# The official release tarball is downloaded and checked as before, for
+# LICENSE and libcronet.so (same tag, same cronet-go pin). The executable is
+# built from the UNMODIFIED source of the same tag (commit checked, so a moved
+# tag fails the build) with the upstream release build tags of the linux
+# purego variant (release/DEFAULT_BUILD_TAGS + with_purego, the variant the
+# official linux tarball ships) plus the upstream-supported with_v2ray_api
+# tag: official releases leave it out, and its V2Ray API StatsService is the
+# only per-user traffic counter sing-box offers. Pure Go (CGO_ENABLED=0),
+# cross-compiled for TARGETARCH.
 ARG SINGBOX_VERSION=1.14.7
+ARG SINGBOX_COMMIT=36c518d82febfc36a2ce65ab5557ab14948e9afa
 ARG SINGBOX_AMD64_SHA256=f75e976ec0159c7d4734708d66247303a3f5c923614aa37c5764bfd82e57b97a
 ARG SINGBOX_ARM64_SHA256=281d1ac13395622b14c79db146403fdae6d16b1eb7ac421dfbc29e55a6e0d54a
+ARG SINGBOX_EXTRA_TAGS=with_purego,with_v2ray_api
 ARG TARGETARCH
 
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl \
-    && case "${TARGETARCH}" in \
+RUN case "${TARGETARCH}" in \
         amd64) ARCHIVE="sing-box-${SINGBOX_VERSION}-linux-amd64.tar.gz"; SHA="${SINGBOX_AMD64_SHA256}" ;; \
         arm64) ARCHIVE="sing-box-${SINGBOX_VERSION}-linux-arm64.tar.gz"; SHA="${SINGBOX_ARM64_SHA256}" ;; \
         *) echo "unsupported TARGETARCH=${TARGETARCH}" >&2; exit 1 ;; \
@@ -144,11 +151,21 @@ RUN apt-get update \
     && echo "${SHA}  /tmp/${ARCHIVE}" | sha256sum -c - \
     && mkdir -p /tmp/singbox /out \
     && tar -xzf "/tmp/${ARCHIVE}" -C /tmp/singbox --strip-components=1 \
-    && install -m 755 /tmp/singbox/sing-box /out/sing-box \
     && install -m 644 /tmp/singbox/LICENSE /out/LICENSE \
     && test -f /tmp/singbox/libcronet.so \
     && install -m 644 /tmp/singbox/libcronet.so /out/libcronet.so \
-    && rm -rf /tmp/singbox "/tmp/${ARCHIVE}" /var/lib/apt/lists/*
+    && rm -rf /tmp/singbox "/tmp/${ARCHIVE}" \
+    && git clone --quiet --depth 1 --branch "v${SINGBOX_VERSION}" \
+        https://github.com/SagerNet/sing-box.git /src \
+    && cd /src \
+    && test "$(git rev-parse HEAD)" = "${SINGBOX_COMMIT}" \
+    && TAGS="$(cat release/DEFAULT_BUILD_TAGS),${SINGBOX_EXTRA_TAGS}" \
+    && CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} GOTOOLCHAIN=auto \
+        go build -trimpath -tags "${TAGS}" \
+        -ldflags "-X 'github.com/sagernet/sing-box/constant.Version=${SINGBOX_VERSION}' $(cat release/LDFLAGS) -s -w -buildid=" \
+        -o /out/sing-box ./cmd/sing-box \
+    && cd / \
+    && rm -rf /src /root/go/pkg/mod /root/.cache/go-build
 
 
 FROM debian:trixie-slim AS mita
@@ -190,7 +207,7 @@ FROM node:24.22-trixie-slim
 ARG S6_OVERLAY_VERSION=3.2.3.2
 
 LABEL org.opencontainers.image.title="Remnawave X Node"
-LABEL org.opencontainers.image.description="Remnawave X Node with built-in XRay Core, qWDTT, AmneziaWG, olcRTC, official sing-box and official mieru (mita) sidecars"
+LABEL org.opencontainers.image.description="Remnawave X Node with built-in XRay Core, qWDTT, AmneziaWG, olcRTC, sing-box (built from official source with with_v2ray_api) and official mieru (mita) sidecars"
 LABEL org.opencontainers.image.url="https://github.com/samur005/node-X"
 LABEL org.opencontainers.image.source="https://github.com/samur005/node-X"
 LABEL org.opencontainers.image.vendor="Remnawave X"

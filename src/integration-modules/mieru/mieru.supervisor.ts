@@ -1,12 +1,14 @@
-import { ChildProcess, spawn, spawnSync } from 'node:child_process';
+import { ChildProcess, execFile, spawn, spawnSync } from 'node:child_process';
 import { accessSync, constants as fsConstants } from 'node:fs';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
 
 import { Injectable, Logger, OnApplicationShutdown } from '@nestjs/common';
 
+import { SidecarTrafficAccumulator } from '../sidecar-traffic/sidecar-traffic.accumulator';
 import { buildMitaServerConfig } from './mieru.config';
+import { type IMieruUserCounter, MITA_METRICS_DUMP_FILE, parseMitaMetrics } from './mieru.metrics';
 import { checkMieruPortFree } from './mieru.port';
 import { disabledMieruConfig, type IMieruSidecarConfig, type IMieruStatus } from './mieru.types';
 
@@ -14,6 +16,8 @@ export const DEFAULT_MITA_BIN = '/usr/local/bin/mita';
 export const ENV_MITA_BIN = 'MITA_BIN';
 export const DEFAULT_MIERU_CONFIG_DIR = '/var/lib/remnawave/mieru';
 export const ENV_MIERU_CONFIG_DIR = 'MIERU_CONFIG_DIR';
+export const ENV_MITA_METRICS_DUMP_FILE = 'MITA_METRICS_DUMP_FILE';
+const METRICS_TIMEOUT_MS = 5_000;
 
 const MAX_LOG_LINES = 500;
 const STOP_GRACE_MS = 5_000;
@@ -41,6 +45,7 @@ export class MieruSupervisorService implements OnApplicationShutdown {
     private stopping = false;
 
     private startLines: string[] | null = null;
+    private readonly traffic = new SidecarTrafficAccumulator();
 
     public get configDir(): string {
         const fromEnv = process.env[ENV_MIERU_CONFIG_DIR]?.trim();
@@ -85,6 +90,63 @@ export class MieruSupervisorService implements OnApplicationShutdown {
 
     public isRunning(): boolean {
         return Boolean(this.child?.pid) && this.child?.exitCode === null;
+    }
+
+    /**
+     * Per-user mieru bytes, cumulative since the node started (they survive
+     * mita restarts, see SidecarTrafficAccumulator).
+     */
+    public async userTraffic(): Promise<IMieruUserCounter[]> {
+        await this.pollMetrics();
+        return this.traffic.totals().map((entry) => ({
+            name: entry.key,
+            upBytes: entry.upBytes,
+            downBytes: entry.downBytes,
+        }));
+    }
+
+    private async pollMetrics(): Promise<void> {
+        if (!this.isRunning()) {
+            return;
+        }
+        const generation = this.traffic.generation;
+        const output = await new Promise<string | null>((resolve) => {
+            execFile(
+                this.binaryPath(),
+                ['get', 'metrics'],
+                { encoding: 'utf8', timeout: METRICS_TIMEOUT_MS, env: this.mitaEnv() },
+                (error, stdout, stderr) => {
+                    resolve(error ? null : `${stdout ?? ''}\n${stderr ?? ''}`);
+                },
+            );
+        });
+        const counters = output === null ? null : parseMitaMetrics(output);
+        if (!counters) {
+            this.logger.debug('mieru: mita get metrics returned no metrics document');
+            return;
+        }
+        this.traffic.observe(
+            counters.map((entry) => ({
+                key: entry.name,
+                upBytes: entry.upBytes,
+                downBytes: entry.downBytes,
+            })),
+            generation,
+        );
+    }
+
+    /**
+     * mita reloads its periodic metrics dump at start. The node keeps the
+     * totals itself, so every mita process must start from zero or the
+     * reloaded (possibly stale) counters would be charged twice.
+     */
+    private async dropMetricsDump(): Promise<void> {
+        const file = process.env[ENV_MITA_METRICS_DUMP_FILE]?.trim() || MITA_METRICS_DUMP_FILE;
+        await rm(file, { force: true }).catch((error: unknown) => {
+            this.logger.warn(
+                `mieru: could not remove ${file}: ${error instanceof Error ? error.message : String(error)}`,
+            );
+        });
     }
 
     public async reconcile(config: IMieruSidecarConfig): Promise<{ error: string | null }> {
@@ -184,6 +246,7 @@ export class MieruSupervisorService implements OnApplicationShutdown {
         }
 
         this.stopping = false;
+        await this.dropMetricsDump();
         const startLines: string[] = [];
         this.startLines = startLines;
         try {
@@ -214,6 +277,8 @@ export class MieruSupervisorService implements OnApplicationShutdown {
             this.logger.error(this.lastError);
         });
         child.on('exit', (code, signal) => {
+            // Its in-memory counters are gone; keep what it had counted.
+            this.traffic.newGeneration();
             if (this.child === child) {
                 this.child = null;
                 this.startedAt = null;
@@ -286,6 +351,8 @@ export class MieruSupervisorService implements OnApplicationShutdown {
             this.child = null;
             return;
         }
+        // Last reading before the counters disappear with the process.
+        await this.pollMetrics();
         this.stopping = true;
         const pid = child.pid;
         const exited = new Promise<void>((resolve) => {

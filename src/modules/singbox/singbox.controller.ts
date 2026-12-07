@@ -24,4 +24,10 @@ export class SingboxController {
         const response = await this.singboxService.status();
         return { response };
     }
+
+    @Get(SINGBOX_ROUTES.TRAFFIC)
+    public async traffic() {
+        const response = await this.singboxService.traffic();
+        return { response };
+    }
 }

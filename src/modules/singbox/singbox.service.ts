@@ -22,4 +22,11 @@ export class SingboxService {
     public async status() {
         return this.supervisor.status();
     }
+
+    public async traffic() {
+        return {
+            statsSupported: this.supervisor.statsSupported(),
+            users: await this.supervisor.userTraffic(),
+        };
+    }
 }

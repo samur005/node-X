@@ -22,4 +22,8 @@ export class MieruService {
     public async status() {
         return this.supervisor.status();
     }
+
+    public async traffic() {
+        return { users: await this.supervisor.userTraffic() };
+    }
 }
