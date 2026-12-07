@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import {
+    existsSync,
+    mkdirSync,
+    mkdtempSync,
+    rmSync,
+    symlinkSync,
+    utimesSync,
+    writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, beforeEach, describe, it } from 'node:test';
@@ -13,7 +21,7 @@ import {
     matchDomain,
     normalizeDomain,
 } from './singbox.autocert';
-import { materializeNaiveTls } from './singbox.certs';
+import { materializeAnytlsTls, materializeNaiveTls } from './singbox.certs';
 import { sanitizeSingboxSyncRequest } from './singbox.types';
 
 const hasOpenssl = spawnSync('openssl', ['version']).status === 0;
@@ -209,6 +217,86 @@ describe('autocert discovery', { skip: !hasOpenssl }, () => {
                 materializeNaiveTls(missing, path.join(base, 'cfg')),
                 /naive: no valid certificate/,
             );
+        } finally {
+            delete process.env[ENV_SINGBOX_CERT_SEARCH_PATHS];
+        }
+    });
+});
+
+describe('AnyTLS tls.auto', { skip: !hasOpenssl }, () => {
+    const anytlsInbound = (tls: Record<string, unknown>) =>
+        sanitizeSingboxSyncRequest({
+            enabled: true,
+            anytls: {
+                listen: '0.0.0.0',
+                listenPort: 56010,
+                users: [{ name: 'a', password: 'b' }],
+                tls: { enabled: true, ...tls },
+            },
+        }).anytls!;
+
+    it('keeps tls.auto and autoDomains from the panel payload', () => {
+        const inbound = anytlsInbound({
+            auto: true,
+            serverName: 'anytls.example.com',
+            autoDomains: ['edge.example.com'],
+        });
+        assert.equal(inbound.tls.auto, true);
+        assert.deepEqual(inbound.tls.autoDomains, ['edge.example.com']);
+    });
+
+    it('uses the certificate found for the SNI, then autoDomains, and never self-signs', async () => {
+        const base = path.join(root, 'anytls');
+        issue(path.join(base, 'live/edge.example.com'), ['edge.example.com'], 30);
+        issue(path.join(base, 'live/anytls.example.com'), ['anytls.example.com'], 10);
+        process.env[ENV_SINGBOX_CERT_SEARCH_PATHS] = path.join(base, 'live');
+        try {
+            const files = await materializeAnytlsTls(
+                anytlsInbound({
+                    auto: true,
+                    serverName: 'anytls.example.com',
+                    autoDomains: ['edge.example.com'],
+                }),
+                path.join(base, 'cfg'),
+            );
+            assert.equal(
+                files.certificatePath,
+                path.join(base, 'live/anytls.example.com/fullchain.pem'),
+                'SNI beats the other names',
+            );
+            assert.equal(files.auto?.domain, 'anytls.example.com');
+
+            const byDomain = await materializeAnytlsTls(
+                anytlsInbound({ auto: true, autoDomains: ['edge.example.com'] }),
+                path.join(base, 'cfg'),
+            );
+            assert.equal(
+                byDomain.certificatePath,
+                path.join(base, 'live/edge.example.com/fullchain.pem'),
+            );
+            assert.equal(
+                existsSync(path.join(base, 'cfg', 'anytls-cert.pem')),
+                false,
+                'no self-signed certificate is generated',
+            );
+        } finally {
+            delete process.env[ENV_SINGBOX_CERT_SEARCH_PATHS];
+        }
+    });
+
+    it('fails with the searched locations when nothing matches (no self-signed fallback)', async () => {
+        const base = path.join(root, 'anytls-missing');
+        issue(path.join(base, 'live/other.example.com'), ['other.example.com'], 30);
+        process.env[ENV_SINGBOX_CERT_SEARCH_PATHS] = path.join(base, 'live');
+        try {
+            await assert.rejects(
+                materializeAnytlsTls(
+                    anytlsInbound({ auto: true, serverName: 'gone.example.com' }),
+                    path.join(base, 'cfg'),
+                ),
+                /AnyTLS: no valid certificate.*gone\.example\.com/,
+            );
+            assert.equal(existsSync(path.join(base, 'cfg', 'anytls-cert.pem')), false);
         } finally {
             delete process.env[ENV_SINGBOX_CERT_SEARCH_PATHS];
         }

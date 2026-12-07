@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createSocket } from 'node:dgram';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -338,6 +338,137 @@ describe('official sing-box binary', { skip: !realBin || !hasOpenssl }, () => {
             issue(90); // renewal: same paths, new content
             assert.equal((await supervisor.reconcile(request)).error, null);
             assert.notEqual(supervisor.status().pid, withNaive, 'renewed cert restarts sing-box');
+        } finally {
+            delete process.env.SINGBOX_CERT_SEARCH_PATHS;
+            await supervisor.onApplicationShutdown();
+        }
+    });
+});
+
+// Supervisor behaviour of AnyTLS tls.auto. The status of each inbound is
+// recorded before sing-box is started, so no real binary is needed.
+describe('AnyTLS tls.auto in the supervisor', { skip: !hasOpenssl }, () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'anytls-auto-'));
+    after(() => rmSync(dir, { recursive: true, force: true }));
+
+    const freePort = () =>
+        new Promise<number>((resolve, reject) => {
+            const probe = createServer();
+            probe.once('error', reject);
+            probe.listen(0, '127.0.0.1', () => {
+                const address = probe.address();
+                probe.close(() =>
+                    resolve(typeof address === 'object' && address ? address.port : 0),
+                );
+            });
+        });
+
+    it('reports the chosen certificate; without one AnyTLS is off with the reason and naive keeps running', async () => {
+        const anytlsPort = await freePort();
+        const naivePort = await freePort();
+        const certRoot = path.join(dir, 'live');
+        const lineage = path.join(certRoot, 'anytls.example.test');
+        const issue = (days: number) => {
+            mkdirSync(lineage, { recursive: true });
+            const result = spawnSync('openssl', [
+                'req',
+                '-x509',
+                '-newkey',
+                'ec',
+                '-pkeyopt',
+                'ec_paramgen_curve:P-256',
+                '-nodes',
+                '-days',
+                String(days),
+                '-keyout',
+                path.join(lineage, 'privkey.pem'),
+                '-out',
+                path.join(lineage, 'fullchain.pem'),
+                '-subj',
+                '/CN=anytls.example.test',
+                '-addext',
+                'subjectAltName=DNS:anytls.example.test',
+            ]);
+            assert.equal(result.status, 0);
+        };
+        process.env.SINGBOX_CONFIG_DIR = path.join(dir, 'sup');
+        process.env.SINGBOX_CERT_SEARCH_PATHS = certRoot;
+        const supervisor = new SingboxSupervisorService();
+        const request = sanitizeSingboxSyncRequest({
+            enabled: true,
+            anytls: {
+                listen: '127.0.0.1',
+                listenPort: anytlsPort,
+                users,
+                tls: { enabled: true, auto: true, serverName: 'anytls.example.test' },
+            },
+            naive: {
+                listen: '127.0.0.1',
+                listenPort: naivePort,
+                network: 'tcp',
+                users,
+                tls: { enabled: true, serverName: 'naive.example.test' },
+            },
+        });
+        try {
+            const missing = await supervisor.reconcile(request);
+            if (realBin) {
+                assert.match(missing.error ?? '', /AnyTLS: no valid certificate/);
+            }
+            let status = supervisor.status();
+            assert.match(status.inbounds.anytls?.error ?? '', /AnyTLS: no valid certificate/);
+            assert.equal(status.inbounds.anytls?.tls, false);
+            assert.equal(status.inbounds.anytls?.certificate, undefined);
+            assert.match(status.inbounds.anytls?.error ?? '', /no valid certificate/);
+            if (realBin) {
+                assert.equal(status.running, true, 'naive still runs');
+                assert.equal(status.inbounds.naive?.tls, true);
+            }
+            const configPath = path.join(dir, 'sup', 'config.json');
+            if (existsSync(configPath)) {
+                assert.equal(readFileSync(configPath, 'utf8').includes('"anytls"'), false);
+            }
+
+            clearAutoCertCache();
+            issue(30);
+            await supervisor.reconcile(request);
+            status = supervisor.status();
+            assert.equal(status.inbounds.anytls?.tls, true);
+            assert.equal(
+                status.inbounds.anytls?.certificate?.certificatePath,
+                path.join(lineage, 'fullchain.pem'),
+            );
+            assert.equal(status.inbounds.anytls?.certificate?.domain, 'anytls.example.test');
+            assert.equal(status.inbounds.anytls?.certificate?.source, 'auto');
+            assert.ok(Date.parse(status.inbounds.anytls?.certificate?.notAfter ?? '') > Date.now());
+            assert.equal(JSON.stringify(status).includes('PRIVATE KEY'), false);
+        } finally {
+            delete process.env.SINGBOX_CERT_SEARCH_PATHS;
+            await supervisor.onApplicationShutdown();
+        }
+    });
+
+    it('AnyTLS auto alone: nothing found leaves sing-box stopped with the reason', async () => {
+        const anytlsPort = await freePort();
+        process.env.SINGBOX_CONFIG_DIR = path.join(dir, 'sup-alone');
+        process.env.SINGBOX_CERT_SEARCH_PATHS = path.join(dir, 'empty');
+        const supervisor = new SingboxSupervisorService();
+        try {
+            const result = await supervisor.reconcile(
+                sanitizeSingboxSyncRequest({
+                    enabled: true,
+                    anytls: {
+                        listen: '127.0.0.1',
+                        listenPort: anytlsPort,
+                        users,
+                        tls: { enabled: true, auto: true, autoDomains: ['nothing.example.test'] },
+                    },
+                }),
+            );
+            assert.match(result.error ?? '', /AnyTLS: no valid certificate/);
+            const status = supervisor.status();
+            assert.equal(status.running, false);
+            assert.match(status.inbounds.anytls?.error ?? '', /no valid certificate/);
         } finally {
             delete process.env.SINGBOX_CERT_SEARCH_PATHS;
             await supervisor.onApplicationShutdown();
