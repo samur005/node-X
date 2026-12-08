@@ -128,26 +128,13 @@ export class XrayService implements OnApplicationBootstrap {
 
         this.isXrayStartedProccesing = true;
 
-        try {
-            const integrations = await this.integrations.sync(
-                body.internals.integrations,
-                body.internals.metadata,
-            );
+        let sidecarError: null | string = null;
 
-            if (integrations.error) {
-                this.logger.error(`Failed to sync integrations: ${integrations.error}`);
-                return ok(
-                    new StartXrayResponseModel(
-                        false,
-                        null,
-                        integrations.error,
-                        {
-                            version: this.nodeVersion,
-                        },
-                        system,
-                    ),
-                );
-            }
+        try {
+            // Sidecars (sing-box, mita, qWDTT, AWG, olcRTC) are optional extras: a
+            // failed sync is logged and reported in the node status, but Xray
+            // itself is always started / reconfigured.
+            sidecarError = await this.syncIntegrations(body);
 
             if (this.isXrayOnline && !this.disableHashedSetCheck && !body.internals.forceRestart) {
                 const { isOk } = await this.xtlsSdk.stats.getSysStats();
@@ -168,7 +155,7 @@ export class XrayService implements OnApplicationBootstrap {
                         new StartXrayResponseModel(
                             true,
                             this.xrayVersion,
-                            null,
+                            sidecarError,
                             {
                                 version: this.nodeVersion,
                             },
@@ -204,7 +191,7 @@ export class XrayService implements OnApplicationBootstrap {
                     new StartXrayResponseModel(
                         false,
                         null,
-                        xrayProcess.error,
+                        this.withSidecarError(xrayProcess.error, sidecarError),
                         { version: this.nodeVersion },
                         system,
                     ),
@@ -228,7 +215,10 @@ export class XrayService implements OnApplicationBootstrap {
                     new StartXrayResponseModel(
                         isStarted,
                         this.xrayVersion,
-                        logReason ? `${startError} · ${logReason}` : startError,
+                        this.withSidecarError(
+                            logReason ? `${startError} · ${logReason}` : startError,
+                            sidecarError,
+                        ),
                         {
                             version: this.nodeVersion,
                         },
@@ -249,7 +239,7 @@ export class XrayService implements OnApplicationBootstrap {
                 new StartXrayResponseModel(
                     isStarted,
                     this.xrayVersion,
-                    null,
+                    sidecarError,
                     {
                         version: this.nodeVersion,
                     },
@@ -268,7 +258,7 @@ export class XrayService implements OnApplicationBootstrap {
                 new StartXrayResponseModel(
                     false,
                     null,
-                    errorMessage,
+                    this.withSidecarError(errorMessage, sidecarError),
                     {
                         version: this.nodeVersion,
                     },
@@ -285,6 +275,42 @@ export class XrayService implements OnApplicationBootstrap {
 
             this.isXrayStartedProccesing = false;
         }
+    }
+
+    /**
+     * Runs every enabled sidecar sync. Never throws and never blocks Xray: the
+     * returned text (or null) is reported in the node status next to a started
+     * Xray, so the panel keeps the node connected and shows the sidecar error.
+     */
+    private async syncIntegrations(body: StartXrayCommand.Request): Promise<null | string> {
+        try {
+            const result = await this.integrations.sync(
+                body.internals.integrations,
+                body.internals.metadata,
+            );
+
+            if (!result.error) {
+                return null;
+            }
+
+            this.logger.error('Sidecar sync failed, continuing with Xray: ' + result.error);
+
+            return 'sidecar sync failed: ' + result.error;
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+
+            this.logger.error('Sidecar sync threw, continuing with Xray: ' + message);
+
+            return 'sidecar sync failed: ' + message;
+        }
+    }
+
+    private withSidecarError(error: null | string, sidecarError: null | string): null | string {
+        if (!sidecarError) {
+            return error;
+        }
+
+        return error ? error + '; ' + sidecarError : sidecarError;
     }
 
     public async stopXray(args: {
