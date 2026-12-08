@@ -664,6 +664,7 @@ function certificateStatus(auto: IAutoCertCandidate): ISingboxCertificateStatus 
         keyPath: auto.keyPath,
         domain: auto.domain,
         wildcard: auto.wildcard,
+        selectedBy: auto.selectedBy,
         notAfter: auto.notAfter,
         subject: auto.subject,
         issuer: auto.issuer,

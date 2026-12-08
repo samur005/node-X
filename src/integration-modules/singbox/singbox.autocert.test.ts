@@ -302,3 +302,115 @@ describe('AnyTLS tls.auto', { skip: !hasOpenssl }, () => {
         }
     });
 });
+
+describe(
+    'tls.auto fallback: the node picks its own certificate when no name matches',
+    { skip: !hasOpenssl },
+    () => {
+        const inbound = (kind: 'anytls' | 'naive', tls: Record<string, unknown>) => {
+            const config = sanitizeSingboxSyncRequest({
+                enabled: true,
+                anytls:
+                    kind === 'anytls'
+                        ? {
+                              listen: '0.0.0.0',
+                              listenPort: 56010,
+                              users: [{ name: 'a', password: 'b' }],
+                              tls: { enabled: true, ...tls },
+                          }
+                        : null,
+                naive:
+                    kind === 'naive'
+                        ? {
+                              listen: '0.0.0.0',
+                              listenPort: 56012,
+                              network: 'both',
+                              users: [{ name: 'a', password: 'b' }],
+                              tls: { enabled: true, ...tls },
+                          }
+                        : null,
+            });
+            return kind === 'anytls' ? config.anytls! : config.naive!;
+        };
+        const materialize = (kind: 'anytls' | 'naive', tls: Record<string, unknown>, dir: string) =>
+            kind === 'anytls'
+                ? materializeAnytlsTls(inbound('anytls', tls) as never, dir)
+                : materializeNaiveTls(inbound('naive', tls) as never, dir);
+
+        for (const kind of ['anytls', 'naive'] as const) {
+            it(`${kind}: no names at all (node registered by IP) -> the valid cert with the latest expiry, selectedBy=fallback`, async () => {
+                const base = path.join(root, `fallback-${kind}`);
+                issue(path.join(base, 'live/short.example.test'), ['short.example.test'], 10);
+                issue(path.join(base, 'live/long.example.test'), ['long.example.test'], 60);
+                process.env[ENV_SINGBOX_CERT_SEARCH_PATHS] = path.join(base, 'live');
+                try {
+                    const files = await materialize(kind, { auto: true }, path.join(base, 'cfg'));
+                    assert.equal(
+                        files.certificatePath,
+                        path.join(base, 'live/long.example.test/fullchain.pem'),
+                    );
+                    assert.equal(files.auto?.domain, 'long.example.test');
+                    assert.equal(files.auto?.selectedBy, 'fallback');
+                } finally {
+                    delete process.env[ENV_SINGBOX_CERT_SEARCH_PATHS];
+                }
+            });
+
+            it(`${kind}: only wildcard certificates -> no fallback (a wildcard has no concrete SNI)`, async () => {
+                const base = path.join(root, `fallback-wild-${kind}`);
+                issue(path.join(base, 'live/wild.example.test'), ['*.wild.example.test'], 60);
+                process.env[ENV_SINGBOX_CERT_SEARCH_PATHS] = path.join(base, 'live');
+                try {
+                    await assert.rejects(
+                        materialize(kind, { auto: true }, path.join(base, 'cfg')),
+                        /no valid certificate with a matching private key found with a concrete/,
+                    );
+                } finally {
+                    delete process.env[ENV_SINGBOX_CERT_SEARCH_PATHS];
+                }
+            });
+
+            it(`${kind}: a manual SNI that matches nothing is not replaced by a fallback certificate`, async () => {
+                const base = path.join(root, `fallback-sni-${kind}`);
+                issue(path.join(base, 'live/other.example.test'), ['other.example.test'], 60);
+                process.env[ENV_SINGBOX_CERT_SEARCH_PATHS] = path.join(base, 'live');
+                try {
+                    await assert.rejects(
+                        materialize(
+                            kind,
+                            { auto: true, serverName: 'mine.example.test' },
+                            path.join(base, 'cfg'),
+                        ),
+                        /no valid certificate.*mine\.example\.test/,
+                    );
+                } finally {
+                    delete process.env[ENV_SINGBOX_CERT_SEARCH_PATHS];
+                }
+            });
+
+            it(`${kind}: a name match wins over a longer-lived unrelated certificate`, async () => {
+                const base = path.join(root, `fallback-match-${kind}`);
+                issue(path.join(base, 'live/named.example.test'), ['named.example.test'], 10);
+                issue(path.join(base, 'live/other.example.test'), ['other.example.test'], 90);
+                process.env[ENV_SINGBOX_CERT_SEARCH_PATHS] = path.join(base, 'live');
+                try {
+                    const files = await materialize(
+                        kind,
+                        { auto: true, autoDomains: ['named.example.test'] },
+                        path.join(base, 'cfg'),
+                    );
+                    assert.equal(files.auto?.domain, 'named.example.test');
+                    assert.equal(files.auto?.selectedBy, 'autoDomains');
+                    const bySni = await materialize(
+                        kind,
+                        { auto: true, serverName: 'other.example.test' },
+                        path.join(base, 'cfg'),
+                    );
+                    assert.equal(bySni.auto?.selectedBy, 'sni');
+                } finally {
+                    delete process.env[ENV_SINGBOX_CERT_SEARCH_PATHS];
+                }
+            });
+        }
+    },
+);

@@ -55,10 +55,15 @@ export function materializeAnytlsTls(
         // Same as naive: no silent self-signed fallback. Subscription links of
         // an `auto` listener do not carry insecure=1, so a self-signed
         // certificate would make every verifying client fail.
+        // Without a manual SNI the node may pick the certificate itself (the
+        // valid one with the latest expiry that has a concrete host name) and
+        // reports its domain in the status, so the panel can use it as SNI.
+        const serverName = inbound.tls.serverName?.trim() ?? '';
         return discoverAutoTls(
-            [inbound.tls.serverName ?? '', ...(inbound.tls.autoDomains ?? [])],
+            [serverName, ...(inbound.tls.autoDomains ?? [])],
             ANYTLS_KIND,
             discover,
+            { primary: serverName, fallback: !serverName },
         );
     }
     return materializeTls(inbound.tls, configDir, ANYTLS_KIND);
@@ -72,10 +77,15 @@ export async function materializeNaiveTls(
     if (inbound.tls.auto) {
         // Never falls back to PEM, files or self-signed: a silently
         // self-signed naive listener would just fail every client.
+        // Same as AnyTLS: without a manual SNI, when no name matches, the node
+        // picks the valid certificate with the latest expiry that has a concrete
+        // host name and reports its domain in the status for the panel's links.
+        const serverName = inbound.tls.serverName?.trim() ?? '';
         return discoverAutoTls(
-            [inbound.tls.serverName ?? '', ...(inbound.tls.autoDomains ?? [])],
+            [serverName, ...(inbound.tls.autoDomains ?? [])],
             NAIVE_KIND,
             discover,
+            { primary: serverName, fallback: !serverName },
         );
     }
     return materializeTls(inbound.tls, configDir, NAIVE_KIND);
@@ -86,8 +96,9 @@ async function discoverAutoTls(
     wanted: string[],
     kind: ITlsKind,
     discover: typeof discoverCertificate,
+    options: { primary?: string; fallback?: boolean } = {},
 ): Promise<ISingboxTlsFiles> {
-    const result = await discover(wanted);
+    const result = await discover(wanted, options);
     if (!result.chosen) {
         throw new Error(`${kind.label}: ${result.error ?? 'no certificate found on the node'}`);
     }

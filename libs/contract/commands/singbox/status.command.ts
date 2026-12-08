@@ -8,6 +8,7 @@ const SingboxCertificateStatusSchema = z.object({
     keyPath: z.string(),
     domain: z.string(),
     wildcard: z.boolean(),
+    selectedBy: z.enum(['sni', 'autoDomains', 'fallback']),
     notAfter: z.string(),
     subject: z.string(),
     issuer: z.string(),

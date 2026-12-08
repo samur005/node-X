@@ -121,6 +121,8 @@ export interface ISingboxCertificateStatus {
     keyPath: string;
     domain: string;
     wildcard: boolean;
+    /** 'sni' | 'autoDomains' | 'fallback' (see TAutoCertSelectedBy). */
+    selectedBy: 'sni' | 'autoDomains' | 'fallback';
     notAfter: string;
     subject: string;
     issuer: string;
