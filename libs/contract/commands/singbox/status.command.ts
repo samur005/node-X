@@ -2,6 +2,18 @@ import { z } from 'zod';
 
 import { REST_API } from '../../api';
 
+const SingboxCertificateStatusSchema = z.object({
+    source: z.literal('auto'),
+    certificatePath: z.string(),
+    keyPath: z.string(),
+    domain: z.string(),
+    wildcard: z.boolean(),
+    selectedBy: z.enum(['sni', 'autoDomains', 'fallback']),
+    notAfter: z.string(),
+    subject: z.string(),
+    issuer: z.string(),
+});
+
 export namespace GetSingboxStatusCommand {
     export const url = REST_API.SINGBOX.STATUS;
 
@@ -22,6 +34,7 @@ export namespace GetSingboxStatusCommand {
                         listenPort: z.number().int(),
                         users: z.number().int(),
                         tls: z.boolean(),
+                        certificate: SingboxCertificateStatusSchema.optional(),
                         error: z.string().optional(),
                     })
                     .optional(),
@@ -31,18 +44,7 @@ export namespace GetSingboxStatusCommand {
                         network: z.enum(['both', 'tcp', 'udp']),
                         users: z.number().int(),
                         tls: z.boolean(),
-                        certificate: z
-                            .object({
-                                source: z.literal('auto'),
-                                certificatePath: z.string(),
-                                keyPath: z.string(),
-                                domain: z.string(),
-                                wildcard: z.boolean(),
-                                notAfter: z.string(),
-                                subject: z.string(),
-                                issuer: z.string(),
-                            })
-                            .optional(),
+                        certificate: SingboxCertificateStatusSchema.optional(),
                         error: z.string().optional(),
                     })
                     .optional(),

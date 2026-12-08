@@ -15,7 +15,7 @@ export const SingboxAnytlsTlsSchema = z.object({
     key: z.string().optional(),
     certificatePath: z.string().optional(),
     keyPath: z.string().optional(),
-    // naive: discover an existing certificate on the node (no self-signed fallback)
+    // naive / AnyTLS: discover an existing certificate on the node (no self-signed fallback)
     auto: z.boolean().optional(),
     autoDomains: z.array(z.string()).optional(),
 });

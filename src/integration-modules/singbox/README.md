@@ -28,7 +28,7 @@ has an `anytls` and a `naive` section; either may be `null`.
   node-local files, or a self-signed certificate (test use only: real naive
   clients expect a valid certificate).
 
-### naive: certificate auto-discovery (`tls.auto`)
+### naive and AnyTLS: certificate auto-discovery (`tls.auto`)
 
 With `tls: { enabled: true, auto: true, serverName?, autoDomains? }` the node
 looks for an existing certificate instead of receiving one:
@@ -47,13 +47,15 @@ looks for an existing certificate instead of receiving one:
   and not-yet-valid certificates are skipped; the private key must belong to
   the certificate (public keys compared); longest validity wins, then a full
   chain over a bare leaf.
-- No fallback: when nothing matches, the naive inbound is not started and
-  the sync / status report why (what was searched, what was skipped). If
-  AnyTLS is enabled it keeps running without naive.
+- No fallback: when nothing matches, that inbound is not started and the
+  sync / status report why (what was searched, what was skipped). The other
+  inbound on the same node keeps running. There is no silent self-signed
+  fallback, because links of an `auto` listener do not carry `insecure=1`.
+- AnyTLS accepts `tls.auto` the same way as naive (panel `cert_source=auto`).
 - Renewals: files are re-read when mtime/size change; the lookup runs on every
   sync and every 6 h (`SINGBOX_CERT_RECHECK_MS`). sing-box is restarted only
   when the chosen file or its content changed.
-- Status `inbounds.naive.certificate`: chosen `certificatePath`, `keyPath`,
+- Status `inbounds.naive.certificate` / `inbounds.anytls.certificate`: chosen `certificatePath`, `keyPath`,
   matched `domain`, `wildcard`, `notAfter`, `subject`, `issuer` (never key
   contents).
 

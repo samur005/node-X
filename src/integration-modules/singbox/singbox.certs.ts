@@ -1,6 +1,6 @@
 /**
  * Materialise AnyTLS and naive certificates for sing-box: panel PEM, node-local
- * files, a certificate found on the node (naive tls.auto, see
+ * files, a certificate found on the node (tls.auto for naive and AnyTLS, see
  * singbox.autocert.ts), or a self-signed cert generated with openssl.
  */
 
@@ -49,7 +49,23 @@ const NAIVE_KIND: ITlsKind = {
 export function materializeAnytlsTls(
     inbound: ISingboxAnytlsInbound,
     configDir: string,
+    discover: typeof discoverCertificate = discoverCertificate,
 ): Promise<ISingboxTlsFiles> {
+    if (inbound.tls.auto) {
+        // Same as naive: no silent self-signed fallback. Subscription links of
+        // an `auto` listener do not carry insecure=1, so a self-signed
+        // certificate would make every verifying client fail.
+        // Without a manual SNI the node may pick the certificate itself (the
+        // valid one with the latest expiry that has a concrete host name) and
+        // reports its domain in the status, so the panel can use it as SNI.
+        const serverName = inbound.tls.serverName?.trim() ?? '';
+        return discoverAutoTls(
+            [serverName, ...(inbound.tls.autoDomains ?? [])],
+            ANYTLS_KIND,
+            discover,
+            { primary: serverName, fallback: !serverName },
+        );
+    }
     return materializeTls(inbound.tls, configDir, ANYTLS_KIND);
 }
 
@@ -61,18 +77,36 @@ export async function materializeNaiveTls(
     if (inbound.tls.auto) {
         // Never falls back to PEM, files or self-signed: a silently
         // self-signed naive listener would just fail every client.
-        const wanted = [inbound.tls.serverName ?? '', ...(inbound.tls.autoDomains ?? [])];
-        const result = await discover(wanted);
-        if (!result.chosen) {
-            throw new Error(`naive: ${result.error ?? 'no certificate found on the node'}`);
-        }
-        return {
-            certificatePath: result.chosen.certificatePath,
-            keyPath: result.chosen.keyPath,
-            auto: result.chosen,
-        };
+        // Same as AnyTLS: without a manual SNI, when no name matches, the node
+        // picks the valid certificate with the latest expiry that has a concrete
+        // host name and reports its domain in the status for the panel's links.
+        const serverName = inbound.tls.serverName?.trim() ?? '';
+        return discoverAutoTls(
+            [serverName, ...(inbound.tls.autoDomains ?? [])],
+            NAIVE_KIND,
+            discover,
+            { primary: serverName, fallback: !serverName },
+        );
     }
     return materializeTls(inbound.tls, configDir, NAIVE_KIND);
+}
+
+/** tls.auto (AnyTLS or naive): use a certificate found on the node, or throw with the reason. */
+async function discoverAutoTls(
+    wanted: string[],
+    kind: ITlsKind,
+    discover: typeof discoverCertificate,
+    options: { primary?: string; fallback?: boolean } = {},
+): Promise<ISingboxTlsFiles> {
+    const result = await discover(wanted, options);
+    if (!result.chosen) {
+        throw new Error(`${kind.label}: ${result.error ?? 'no certificate found on the node'}`);
+    }
+    return {
+        certificatePath: result.chosen.certificatePath,
+        keyPath: result.chosen.keyPath,
+        auto: result.chosen,
+    };
 }
 
 async function materializeTls(

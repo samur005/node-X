@@ -62,12 +62,21 @@ export function certSearchRoots(env: NodeJS.ProcessEnv = process.env): string[] 
     return [...new Set([...extra, ...defaultCertSearchRoots()])];
 }
 
+/**
+ * How the certificate was chosen: 'sni' = it covers the listener SNI,
+ * 'autoDomains' = it covers one of the node's public host names, 'fallback' =
+ * nothing matched a name and this is the valid certificate with the latest
+ * expiry (only when fallback is allowed and no SNI was set).
+ */
+export type TAutoCertSelectedBy = 'sni' | 'autoDomains' | 'fallback';
+
 export interface IAutoCertCandidate {
     certificatePath: string;
     keyPath: string;
-    /** Host name from the wanted list that this certificate covers. */
+    /** Host name this certificate serves: the matched wanted name, or (fallback) its first concrete DNS name. */
     domain: string;
     wildcard: boolean;
+    selectedBy: TAutoCertSelectedBy;
     notBefore: string;
     notAfter: string;
     subject: string;
@@ -156,14 +165,47 @@ export function matchDomain(names: string[], domain: string): 'exact' | 'wildcar
     return null;
 }
 
+/**
+ * Concrete (non-wildcard) host names of a certificate, for the fallback pick:
+ * DNS SANs first, the subject CN only when there is no DNS SAN. A wildcard has
+ * no concrete host, so it never yields a name.
+ */
+export function concreteNames(cert: X509Certificate): string[] {
+    const names = dnsNames(cert)
+        .map(normalizeDomain)
+        .filter((name) => name && !name.includes('*'));
+    if (dnsNames(cert).length > 0) {
+        return [...new Set(names)];
+    }
+    const cn =
+        cert.subject
+            .split('\n')
+            .find((line) => line.startsWith('CN='))
+            ?.slice(3) ?? '';
+    const name = normalizeDomain(cn);
+    return name && !name.includes('*') && name.includes('.') ? [name] : [];
+}
+
 export async function discoverCertificate(
     wanted: string[],
-    options: { roots?: string[]; now?: Date } = {},
+    options: {
+        roots?: string[];
+        now?: Date;
+        /** The listener SNI (first wanted name), to tell 'sni' from 'autoDomains'. */
+        primary?: string;
+        /**
+         * When no wanted name matches, pick the valid certificate with the latest
+         * expiry that has a concrete (non-wildcard) name. Used for AnyTLS so
+         * the node can choose its own SNI; callers pass it only without a manual SNI.
+         */
+        fallback?: boolean;
+    } = {},
 ): Promise<IAutoCertResult> {
     const domains = [...new Set(wanted.map(normalizeDomain).filter(Boolean))];
+    const primary = normalizeDomain(options.primary ?? '');
     const roots = options.roots ?? certSearchRoots();
     const now = options.now ?? new Date();
-    if (domains.length === 0) {
+    if (domains.length === 0 && !options.fallback) {
         return {
             chosen: null,
             error: 'automatic certificate search needs a host name (SNI or a domain host address); an IP address cannot be matched',
@@ -218,10 +260,23 @@ export async function discoverCertificate(
                     best = { domain, kind, index };
                 }
             });
-            if (!best) {
+            let match: { domain: string; kind: 'exact' | 'wildcard' | 'fallback'; index: number };
+            if (best) {
+                match = best as { domain: string; kind: 'exact' | 'wildcard'; index: number };
+            } else if (options.fallback) {
+                const concrete = concreteNames(leaf)[0];
+                if (!concrete) {
+                    if (dnsNames(leaf).some((name) => name.startsWith('*.'))) {
+                        skipped.push(
+                            `${cert.file}: wildcard certificate has no concrete host name for SNI`,
+                        );
+                    }
+                    continue;
+                }
+                match = { domain: concrete, kind: 'fallback', index: 0 };
+            } else {
                 continue;
             }
-            const match = best as { domain: string; kind: 'exact' | 'wildcard'; index: number };
             const notBefore = new Date(leaf.validFrom);
             const notAfter = new Date(leaf.validTo);
             if (!(notAfter.getTime() > now.getTime())) {
@@ -245,6 +300,12 @@ export async function discoverCertificate(
                 keyPath: key.file,
                 domain: match.domain,
                 wildcard: match.kind === 'wildcard',
+                selectedBy:
+                    match.kind === 'fallback'
+                        ? 'fallback'
+                        : primary && match.domain === primary
+                          ? 'sni'
+                          : 'autoDomains',
                 notBefore: notBefore.toISOString(),
                 notAfter: notAfter.toISOString(),
                 subject: leaf.subject.replace(/\n/g, ', '),
@@ -253,7 +314,7 @@ export async function discoverCertificate(
                 // exact first, then the earlier wanted name, then the longest
                 // validity, then a full chain over a bare leaf, then the path.
                 rank: [
-                    match.kind === 'exact' ? 0 : 1,
+                    match.kind === 'exact' ? 0 : match.kind === 'wildcard' ? 1 : 2,
                     match.index,
                     -notAfter.getTime(),
                     cert.parsed.certCount > 1 ? 0 : 1,
@@ -278,10 +339,14 @@ export async function discoverCertificate(
         return { chosen, error: null, searched: roots };
     }
     const reasons = skipped.length > 0 ? `; skipped: ${skipped.slice(0, 5).join('; ')}` : '';
+    const forNames =
+        domains.length > 0
+            ? `for ${domains.join(', ')}`
+            : 'with a concrete (non-wildcard) host name';
     return {
         chosen: null,
         error:
-            `no valid certificate with a matching private key found for ${domains.join(', ')} ` +
+            `no valid certificate with a matching private key found ${forNames} ` +
             `in ${roots.join(', ')}${reasons}. Mount the certificate directory into the node ` +
             `container (e.g. /etc/letsencrypt:/etc/letsencrypt:ro) or choose PEM / node files`,
         searched: roots,

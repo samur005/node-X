@@ -68,7 +68,7 @@ export interface ISingboxTls {
     certificatePath?: string;
     keyPath?: string;
     /**
-     * naive only: find an existing certificate on the node for serverName /
+     * naive and AnyTLS: find an existing certificate on the node for serverName /
      * autoDomains (certbot, acme.sh, Caddy, ...). No self-signed fallback.
      */
     auto?: boolean;
@@ -110,6 +110,8 @@ export interface ISingboxAnytlsInboundStatus {
     listenPort: number;
     users: number;
     tls: boolean;
+    /** tls.auto: the certificate found on the node. */
+    certificate?: ISingboxCertificateStatus;
     error?: string;
 }
 
@@ -119,6 +121,8 @@ export interface ISingboxCertificateStatus {
     keyPath: string;
     domain: string;
     wildcard: boolean;
+    /** 'sni' | 'autoDomains' | 'fallback' (see TAutoCertSelectedBy). */
+    selectedBy: 'sni' | 'autoDomains' | 'fallback';
     notAfter: string;
     subject: string;
     issuer: string;
