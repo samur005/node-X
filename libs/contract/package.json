@@ -1,0 +1,31 @@
+{
+  "name": "@remnawave/node-contract",
+  "version": "3.4.6-x.1",
+  "description": "A node-contract library for Remnawave X Panel",
+  "keywords": [],
+  "homepage": "https://github.com/remnawave",
+  "bugs": {
+    "url": "https://github.com/remnawave/node/issues"
+  },
+  "license": "AGPL-3.0-only",
+  "author": "Remnawave X",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/samur005/node-X"
+  },
+  "files": [
+    "build/**/*"
+  ],
+  "main": "build/index.js",
+  "types": "build/index.d.ts",
+  "scripts": {
+    "prepublish": "rm -rf build && tsc",
+    "build": "tsc"
+  },
+  "dependencies": {
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "typescript": "~5.9.3"
+  }
+}
