@@ -1,0 +1,28 @@
+name: Promote byte-exact verified Remnawave X V62 node release
+on:
+  push:
+    branches: [release/v62-candidate]
+    paths: ['.github/workflows/promote-v62-verified.yml']
+permissions:
+  contents: write
+jobs:
+  promote:
+    if: github.repository == 'samur005/node-X' && github.ref == 'refs/heads/release/v62-candidate'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify published release and promote exactly these assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: 3.4.6-x.9-v62-rc1
+          SOURCE: a5c189285cb959dc5c0cb74ae8895f12128b9439
+          ARCHIVE_SHA: 341fbcdb66e164fa23920a18f6c451ddefc10b41e702e9c01dabfb2a942e186a
+        run: |
+          set -euo pipefail
+          expected="image-$VERSION-linux-amd64.tar.gz"
+          source=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$VERSION" --jq .object.sha)
+          test "$source" = "$SOURCE"
+          gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,tagName,assets |
+            jq -e --arg version "$VERSION" --arg name "$expected" --arg digest "sha256:$ARCHIVE_SHA" '.tagName==$version and (.isDraft|not) and (.assets | any(.name==$name and .digest==$digest))'
+          gh release edit "$VERSION" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease=false --latest --title "Remnawave X V62 verified node (amd64)" --notes 'Full Node-X Dockerfile, native modules and real mTLS/JWT authorization smoke. Verified final installer 3.8.4-x.16 clean smoke passed. GHCR write unavailable; the checksum-pinned Docker load archive is the installable release. Existing image bytes and tag unchanged.'
+          gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,tagName,url |
+            jq -e --arg version "$VERSION" '.tagName==$version and (.isDraft|not) and (.isPrerelease|not)'
