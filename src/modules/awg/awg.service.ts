@@ -1,3 +1,5 @@
+import { TrackedMutation } from '@common/management/target-mutation-admission';
+
 import { Injectable } from '@nestjs/common';
 
 import { SyncAwgCommand } from '@libs/contracts/commands';
@@ -9,6 +11,7 @@ import { sanitizeAwgSyncRequest } from '@integration-modules/awg/awg.types';
 export class AwgService {
     constructor(private readonly supervisor: AwgSupervisorService) {}
 
+    @TrackedMutation('async', true)
     public async sync(body: SyncAwgCommand.Request) {
         const { error } = await this.supervisor.reconcile(sanitizeAwgSyncRequest(body));
         const status = await this.supervisor.status();

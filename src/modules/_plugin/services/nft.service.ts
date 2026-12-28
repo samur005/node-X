@@ -1,3 +1,5 @@
+import { TrackedMutation } from '@common/management/target-mutation-admission';
+
 import { NftManager } from 'nftables-napi';
 import { hasCapNetAdmin } from 'sockdestroy';
 
@@ -29,6 +31,7 @@ export class NftService implements OnModuleDestroy, OnModuleInit {
         return this.available;
     }
 
+    @TrackedMutation('async')
     public async onModuleInit(): Promise<void> {
         const capNetAdmin = hasCapNetAdmin();
         const logging = this.configService.getOrThrow('NFTABLES_LOGGING');
@@ -78,6 +81,7 @@ export class NftService implements OnModuleDestroy, OnModuleInit {
         this.logAvailablePlugins();
     }
 
+    @TrackedMutation('async')
     public async onModuleDestroy(): Promise<void> {
         try {
             if (this.nftManager) {
@@ -88,6 +92,7 @@ export class NftService implements OnModuleDestroy, OnModuleInit {
         }
     }
 
+    @TrackedMutation('async', true)
     public async syncIngressFilter(ips: string[]): Promise<void> {
         if (!this.nftManager) return;
         if (ips.length > 0) {
@@ -98,6 +103,7 @@ export class NftService implements OnModuleDestroy, OnModuleInit {
         }
     }
 
+    @TrackedMutation('async', true)
     public async syncEgressFilter({
         ips,
         ports,
@@ -120,6 +126,7 @@ export class NftService implements OnModuleDestroy, OnModuleInit {
         }
     }
 
+    @TrackedMutation('async', true)
     public async blockIp(ip: string, timeoutSeconds: number): Promise<void> {
         if (!this.nftManager) return;
         await this.nftManager.addAddress({
@@ -130,6 +137,7 @@ export class NftService implements OnModuleDestroy, OnModuleInit {
         this.eventBus.publish(new DropConnectionsEvent([ip]));
     }
 
+    @TrackedMutation('async')
     public async recreateTables(): Promise<void> {
         if (!this.nftManager) return;
         await this.nftManager.createTable();
@@ -151,6 +159,7 @@ export class NftService implements OnModuleDestroy, OnModuleInit {
         });
     }
 
+    @TrackedMutation('async', true)
     public async blockIpsController(
         data: BlockIpsRequestDto,
     ): Promise<TResult<GenericResponseModel>> {
@@ -171,6 +180,7 @@ export class NftService implements OnModuleDestroy, OnModuleInit {
         }
     }
 
+    @TrackedMutation('async', true)
     public async unblockIpsController(
         data: UnblockIpsRequestDto,
     ): Promise<TResult<GenericResponseModel>> {
@@ -198,6 +208,7 @@ export class NftService implements OnModuleDestroy, OnModuleInit {
         }
     }
 
+    @TrackedMutation('async', true)
     public async recreateTablesController(): Promise<TResult<GenericResponseModel>> {
         try {
             if (!this.nftManager) {

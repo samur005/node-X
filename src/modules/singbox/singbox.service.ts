@@ -1,3 +1,5 @@
+import { TrackedMutation } from '@common/management/target-mutation-admission';
+
 import { Injectable } from '@nestjs/common';
 
 import { SyncSingboxCommand } from '@libs/contracts/commands';
@@ -9,6 +11,7 @@ import { sanitizeSingboxSyncRequest } from '@integration-modules/singbox/singbox
 export class SingboxService {
     constructor(private readonly supervisor: SingboxSupervisorService) {}
 
+    @TrackedMutation('async', true)
     public async sync(body: SyncSingboxCommand.Request) {
         const { error } = await this.supervisor.reconcile(sanitizeSingboxSyncRequest(body));
         const status = this.supervisor.status();

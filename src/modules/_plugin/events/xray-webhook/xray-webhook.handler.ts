@@ -1,3 +1,5 @@
+import { TrackedMutation } from '@common/management/target-mutation-admission';
+
 import { isIP } from 'node:net';
 
 import { Logger } from '@nestjs/common';
@@ -21,6 +23,7 @@ export class XrayWebhookHandler implements IEventHandler<XrayWebhookEvent> {
         private readonly pluginState: PluginStateService,
         private readonly nftService: NftService,
     ) {}
+    @TrackedMutation('async', true)
     async handle(event: XrayWebhookEvent) {
         const ct = getTime();
         try {

@@ -1,3 +1,5 @@
+import { TrackedMutation } from '@common/management/target-mutation-admission';
+
 import { Injectable } from '@nestjs/common';
 
 import { SyncMieruCommand } from '@libs/contracts/commands';
@@ -9,6 +11,7 @@ import { sanitizeMieruSyncRequest } from '@integration-modules/mieru/mieru.types
 export class MieruService {
     constructor(private readonly supervisor: MieruSupervisorService) {}
 
+    @TrackedMutation('async', true)
     public async sync(body: SyncMieruCommand.Request) {
         const { error } = await this.supervisor.reconcile(sanitizeMieruSyncRequest(body));
         const status = this.supervisor.status();

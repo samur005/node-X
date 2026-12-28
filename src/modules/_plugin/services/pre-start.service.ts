@@ -1,3 +1,5 @@
+import { TrackedMutation } from '@common/management/target-mutation-admission';
+
 import ems from 'enhanced-ms';
 import { glob, lstat, unlink } from 'node:fs/promises';
 
@@ -14,6 +16,7 @@ export class PreStartService {
 
     constructor(private readonly state: PluginStateService) {}
 
+    @TrackedMutation('async', true)
     public async run(): Promise<void> {
         if (!this.state.plugins.preStart) return;
         if (!this.state.preStart.isEnabled) return;

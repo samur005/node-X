@@ -31,6 +31,11 @@ import {
 } from '@libs/contracts/constants';
 
 import { AppModule } from './app.module';
+import {plainBootDisposition,freshManagedMarker,freshMixedManagedMarker} from '@common/management/plain-private-operation';
+import {PlainPrivateModule} from '@common/management/plain-private.module';
+import {MixedPrivateModule} from '@common/management/mixed-private.module';
+import {digest} from '@common/management/plain-vless-recovery';
+import {targetMutationAdmission} from '@common/management/target-mutation-admission';
 
 const logger = createLogger({
     transports: [new winston.transports.Console()],
@@ -91,7 +96,18 @@ async function bootstrap(): Promise<void> {
         handshakeTimeout: 10_000,
     } as { minVersion?: SecureVersion } & HttpsOptions;
 
-    const app = await NestFactory.create(AppModule, {
+    const scope=process.env.RWX_PLAIN_MANAGED_SCOPE;
+    const mixedScope=process.env.RWX_MIXED_MANAGED_SCOPE;
+    const conflict=scope!==undefined&&mixedScope!==undefined;
+    const bootDisposition=await plainBootDisposition(scope);
+    const managedMarker=!conflict&&mixedScope===undefined&&bootDisposition==='initial'?await freshManagedMarker(scope):null;
+    const mixedMarker=!conflict&&scope===undefined&&mixedScope!==undefined?await freshMixedManagedMarker(mixedScope):null;
+    // Refuse to register private routes unless the exact root-installed
+    // fresh identity and persistent mount are observable before bootstrap.
+    const managedLock=managedMarker||mixedMarker?await acquireInstanceLock(true):false;
+    if((managedMarker||mixedMarker)&&!managedLock)throw Error('MANAGED_INSTANCE_LOCK_REFUSED');
+    const rootModule=managedMarker?{module:AppModule,imports:[PlainPrivateModule.forManagedBoot(managedMarker)]}:mixedMarker?{module:AppModule,imports:[MixedPrivateModule.forManagedBoot(mixedMarker)]}:AppModule;
+    const app = await NestFactory.create(rootModule, {
         httpsOptions,
         bodyParser: false,
         logger: WinstonModule.createLogger({
@@ -129,6 +145,19 @@ async function bootstrap(): Promise<void> {
 
     app.useGlobalPipes(new ZodValidationPipe());
 
+    // Old lease cannot survive process restart. Complete ordinary internal
+    // bootstrap before installing quarantine, but bind no public listener
+    // until the immutable local management seal/state has been checked.
+    await app.init();
+    if(managedMarker){
+        const current=await freshManagedMarker(scope);
+        if(!current||digest(current)!==digest(managedMarker))throw Error('MANAGED_BOOT_IDENTITY_CHANGED');
+        targetMutationAdmission.reserveManagedBoot(managedMarker.operationId);
+    }else if(mixedMarker){
+        const current=await freshMixedManagedMarker(mixedScope);
+        if(!current||digest(current)!==digest(mixedMarker))throw Error('MANAGED_BOOT_IDENTITY_CHANGED');
+        targetMutationAdmission.reserveManagedBoot(mixedMarker.operationId);
+    }else if(conflict||mixedScope!==undefined||bootDisposition!=='ordinary'||await plainBootDisposition(scope)!=='ordinary')targetMutationAdmission.quarantineBoot();
     await app.listen(config.getOrThrow('NODE_PORT'));
 
     const httpAdapter = app.getHttpAdapter();
@@ -167,7 +196,7 @@ async function bootstrap(): Promise<void> {
 
     logger.info('\n' + (await getStartMessage(config.getOrThrow('NODE_PORT'), app)) + '\n');
 
-    const instanceLockAcquired = await acquireInstanceLock();
+    const instanceLockAcquired = managedLock || await acquireInstanceLock();
 
     if (!instanceLockAcquired && !config.getOrThrow('SUPPRESS_DUPLICATE_INSTANCE_WARNING')) {
         logger.error('\n' + getDuplicateInstanceMessage() + '\n');

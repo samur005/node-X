@@ -1,3 +1,14 @@
+import { randomBytes } from 'node:crypto';
+import { CombinedRuntimeExecutor } from '@common/management/combined-runtime-executor';
+import type { CombinedChallenge,CombinedReceipt } from '@common/management/combined-runtime-receipt';
+import { MixedGenerationExecutor,type MixedApplyPort } from '@common/management/mixed-generation-executor';
+import type { MixedRuntimeChallenge, MixedRuntimeReceipt } from '@common/management/mixed-runtime-receipt';
+import { realpath } from 'node:fs/promises';
+import { RecoveryLease, targetMutationAdmission } from '@common/management/target-mutation-admission';
+import { PlainAppliedReceipt, PlainRecoveryChallenge, ExpectedVlessInbound, validateChallenge, checkReceipt, digest, jsonWire } from '@common/management/plain-vless-recovery';
+import { readPlainCoreIncarnation, requireCoreStopped, sameCore, verifyEveryInbound } from '@common/management/plain-core-incarnation';
+import { TrackedMutation } from '@common/management/target-mutation-admission';
+
 import ems from 'enhanced-ms';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -59,6 +70,11 @@ export class XrayService implements OnApplicationBootstrap {
     private isXrayOnline: boolean = false;
     private isXrayStartedProccesing: boolean = false;
     private nodeVersion: string = '0.0.0';
+    private readonly plainNodeIncarnation=randomBytes(32).toString('hex');
+    private plainRecoveryRecord:{lease:RecoveryLease;receipt:PlainAppliedReceipt;expected:ExpectedVlessInbound[]}|null=null;
+    private readonly mixedGeneration: MixedGenerationExecutor;
+    private readonly combinedXray: MixedGenerationExecutor;
+    private readonly combinedGeneration: CombinedRuntimeExecutor;
     constructor(
         @InjectXtls() private readonly xtlsSdk: XtlsApi,
         private readonly xrayProcess: XrayProcessService,
@@ -81,8 +97,30 @@ export class XrayService implements OnApplicationBootstrap {
 
         this.isXrayStartedProccesing = false;
         this.disableHashedSetCheck = this.configService.getOrThrow('DISABLE_HASHED_SET_CHECK');
+        const mixedPort:MixedApplyPort = {
+            sdk: this.xtlsSdk,
+            assertScope: () => { if(this.plainRecoveryRecord || this.isXrayStartedProccesing) throw new Error('MIXED_APPLY_REFUSED'); },
+            assertEngine: async () => { if(await realpath('/usr/local/bin/rw-core') !== '/usr/local/bin/xray' || await this.xrayProcess.getCoreVersion() !== '26.11.9') throw new Error('MIXED_APPLY_REFUSED'); },
+            status: () => this.xrayProcess.getStatus(),
+            core: () => readPlainCoreIncarnation(this.xrayProcess),
+            build: body => generateApiConfig({ config:body.xrayConfig,torrentBlockerState:{enabled:false,includeRuleTags:new Set<string>(),rulePosition:0},internal:this.internal }),
+            stop: async () => { await this.xrayProcess.stop(); },
+            install: (body, config) => this.internalService.extractUsersFromConfig(body.internals.hashes,config),
+            arm: (lease, expected) => this.internalService.armPlainServeWitness(lease,expected),
+            start: async () => { await this.xrayProcess.start(); },
+            ready: async () => (await this.getXrayInternalStatus()).isStarted,
+            finish: (lease, expected) => this.internalService.finishPlainServeWitness(lease,expected),
+            effectiveConfig: () => this.internalService.getXrayConfig(),
+            identity: () => ({nodeVersion:this.nodeVersion,nodeIncarnation:this.plainNodeIncarnation}),
+            begin: () => { this.isXrayStartedProccesing=true;this.isXrayOnline=false; },
+            end: receipt => { this.isXrayStartedProccesing=false;if(receipt){this.isXrayOnline=true;this.xrayVersion=receipt.coreVersion;} },
+        };
+        this.mixedGeneration=new MixedGenerationExecutor({...mixedPort,assertScope:()=>{mixedPort.assertScope();if(this.combinedXray?.hasRecord())throw Error('MIXED_APPLY_REFUSED');}});
+        this.combinedXray=new MixedGenerationExecutor({...mixedPort,assertScope:()=>{mixedPort.assertScope();if(this.mixedGeneration.hasRecord())throw Error('COMBINED_APPLY_REFUSED');}},true);
+        this.combinedGeneration=new CombinedRuntimeExecutor(this.combinedXray,lease=>this.integrations.qualifiedCombinedPorts(lease));
     }
 
+    @TrackedMutation('async')
     async onApplicationBootstrap() {
         try {
             await this.refreshXrayVersion();
@@ -99,6 +137,99 @@ export class XrayService implements OnApplicationBootstrap {
         this.isXrayOnline = false;
     }
 
+    /** Private staged recovery path. No controller/transport registers it.
+     * Caller MUST hold exact root-qualified scoped lease and DB challenge;
+     * plain virgin-process admission rejects plugin/sidecar/dynamic writers.
+     * The lease intentionally remains held on success or any uncertainty.
+     */
+    public async recoverPlainVless(lease:RecoveryLease,body:StartXrayCommand.Request,challenge:PlainRecoveryChallenge):Promise<PlainAppliedReceipt>{
+        return this.applyPlainVlessGeneration(lease,body,challenge,null);
+    }
+
+    /** New generation under the exact existing exclusive lease. Verify prior
+     * live incarnation/users/config before stop; no duplicate or rollback. */
+    public async reconcilePlainVless(lease:RecoveryLease,body:StartXrayCommand.Request,challenge:PlainRecoveryChallenge,prior:PlainAppliedReceipt):Promise<PlainAppliedReceipt>{
+        return this.applyPlainVlessGeneration(lease,body,challenge,prior);
+    }
+
+    private async applyPlainVlessGeneration(lease:RecoveryLease,body:StartXrayCommand.Request,challenge:PlainRecoveryChallenge,prior:PlainAppliedReceipt|null):Promise<PlainAppliedReceipt>{
+        return targetMutationAdmission.runExclusive(lease,async()=>{
+            targetMutationAdmission.assertPlainRecovery(lease);
+            if(lease.operationId!==challenge.operationId||this.isXrayStartedProccesing||this.mixedGeneration.hasRecord()||this.combinedXray.hasRecord())throw new Error('PLAIN_RECOVERY_REFUSED');
+            if(prior===null){if(this.plainRecoveryRecord)throw new Error('PLAIN_RECOVERY_REFUSED');}
+            else {
+                if(prior.operationId!==challenge.operationId||prior.nodeUuid!==challenge.nodeUuid||
+                    prior.nonce===challenge.nonce||BigInt(challenge.generation)<=BigInt(prior.generation))throw new Error('PLAIN_RECOVERY_GENERATION_REFUSED');
+                await this.verifyPlainVlessRecord(lease,prior);
+            }
+            // Clone exact wire data so no reference mutation can affect the
+            // configuration served during bootstrap or the expected manifest.
+            const wire=jsonWire(body) as StartXrayCommand.Request;
+            const expected=validateChallenge(wire,challenge);
+            if(await realpath('/usr/local/bin/rw-core')!=='/usr/local/bin/xray'||await this.xrayProcess.getCoreVersion()!=='26.11.9')throw new Error('PLAIN_RECOVERY_REFUSED');
+            const beforeStatus=await this.xrayProcess.getStatus();
+            const before=beforeStatus.up?await readPlainCoreIncarnation(this.xrayProcess):null;
+            if(!before)requireCoreStopped(beforeStatus);
+            this.isXrayStartedProccesing=true;this.isXrayOnline=false;
+            try{
+                // No stock hashed-set shortcut, no plugin pre/post callbacks,
+                // no sidecar or custom core/geodata reconciliation in this
+                // specifically admitted virgin, classic-VLESS-only scope.
+                await this.xrayProcess.stop();requireCoreStopped(await this.xrayProcess.getStatus());
+                const fullConfig=generateApiConfig({config:wire.xrayConfig,torrentBlockerState:{enabled:false,includeRuleTags:new Set<string>(),rulePosition:0},internal:this.internal});
+                await this.internalService.extractUsersFromConfig(wire.internals.hashes,fullConfig);
+                const effectiveConfigDigest=digest(jsonWire(fullConfig));
+                this.internalService.armPlainServeWitness(lease,effectiveConfigDigest);
+                await this.xrayProcess.start();
+                if(!(await this.getXrayInternalStatus()).isStarted)throw new Error('PLAIN_RECOVERY_CORE_UNREADY');
+                const core=await readPlainCoreIncarnation(this.xrayProcess);
+                if(before&&sameCore(before,core))throw new Error('PLAIN_RECOVERY_OLD_CORE');
+                await verifyEveryInbound(expected,tag=>this.xtlsSdk.handler.getInboundUsers(tag));
+                if(!(await this.xtlsSdk.stats.getSysStats()).isOk||!sameCore(core,await readPlainCoreIncarnation(this.xrayProcess)))throw new Error('PLAIN_RECOVERY_CORE_CHANGED');
+                const servedReads=this.internalService.finishPlainServeWitness(lease,effectiveConfigDigest);
+                targetMutationAdmission.assertPlainRecovery(lease);
+                const receipt=Object.freeze({...challenge,effectiveConfigDigest,usersDigest:digest(expected),...core,nodeVersion:this.nodeVersion,nodeIncarnation:this.plainNodeIncarnation,servedReads});
+                checkReceipt(wire,challenge,receipt);
+                this.plainRecoveryRecord={lease,receipt,expected};this.isXrayOnline=true;this.xrayVersion=core.coreVersion;
+                return receipt;
+            }finally{this.isXrayStartedProccesing=false;}
+        });
+    }
+
+    /** Repeat real runtime verification while the exact private lease remains
+     * held. No release method or route write follows from this observation. */
+    public async recheckPlainVless(lease:RecoveryLease,receipt:PlainAppliedReceipt):Promise<PlainAppliedReceipt>{
+        return targetMutationAdmission.runExclusive(lease,()=>this.verifyPlainVlessRecord(lease,receipt));
+    }
+
+    private async verifyPlainVlessRecord(lease:RecoveryLease,receipt:PlainAppliedReceipt):Promise<PlainAppliedReceipt>{
+            targetMutationAdmission.assertPlainRecovery(lease);const r=this.plainRecoveryRecord;
+            if(!r||r.lease!==lease||digest(r.receipt)!==digest(receipt)||r.receipt.nodeIncarnation!==this.plainNodeIncarnation)throw new Error('PLAIN_RECOVERY_RECEIPT_REFUSED');
+            const core=await readPlainCoreIncarnation(this.xrayProcess);
+            if(!sameCore(core,r.receipt)||digest(jsonWire(await this.internalService.getXrayConfig()))!==r.receipt.effectiveConfigDigest)throw new Error('PLAIN_RECOVERY_CORE_CHANGED');
+            await verifyEveryInbound(r.expected,tag=>this.xtlsSdk.handler.getInboundUsers(tag));
+            if(!(await this.xtlsSdk.stats.getSysStats()).isOk||!sameCore(core,await readPlainCoreIncarnation(this.xrayProcess)))throw new Error('PLAIN_RECOVERY_CORE_CHANGED');
+            targetMutationAdmission.assertPlainRecovery(lease);return r.receipt;
+    }
+
+    /** Version 2 private Xray-only recovery. No public controller registers
+     * these methods; combined sidecar, backend and transport gates remain closed. */
+    public applyMixedGeneration(lease: RecoveryLease, body: StartXrayCommand.Request,
+        challenge: MixedRuntimeChallenge, previous: MixedRuntimeReceipt|null): Promise<MixedRuntimeReceipt> {
+        return this.mixedGeneration.apply(lease,body,challenge,previous);
+    }
+
+    public recheckMixedGeneration(lease: RecoveryLease, receipt: MixedRuntimeReceipt): Promise<MixedRuntimeReceipt> {
+        return this.mixedGeneration.recheck(lease,receipt);
+    }
+
+    /** Separate combined scope; no V1/V2 controller can call this method. */
+    public applyCombinedGeneration(lease:RecoveryLease,body:StartXrayCommand.Request,sidecars:unknown,challenge:CombinedChallenge,prior:CombinedReceipt|null):Promise<CombinedReceipt>{
+        return this.combinedGeneration.apply(lease,body,sidecars,challenge,prior);
+    }
+    public recheckCombinedGeneration(lease:RecoveryLease,receipt:CombinedReceipt):Promise<CombinedReceipt>{return this.combinedGeneration.recheck(lease,receipt);}
+
+    @TrackedMutation('async', true)
     public async startXray(
         body: StartXrayCommand.Request,
         ip: string,
@@ -287,6 +418,7 @@ export class XrayService implements OnApplicationBootstrap {
         }
     }
 
+    @TrackedMutation('async', true)
     public async stopXray(args: {
         withPluginCleanup?: boolean;
         withOnlineCheck?: boolean;
@@ -331,6 +463,7 @@ export class XrayService implements OnApplicationBootstrap {
         }
     }
 
+    @TrackedMutation('async', true)
     public async killAllXrayProcesses(): Promise<void> {
         try {
             await this.xrayProcess.stop();

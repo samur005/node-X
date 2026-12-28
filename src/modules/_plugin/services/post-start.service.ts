@@ -1,3 +1,5 @@
+import { TrackedMutation } from '@common/management/target-mutation-admission';
+
 import { Injectable, Logger } from '@nestjs/common';
 
 import { sendWebhook } from '@common/utils/send-webhook';
@@ -11,6 +13,7 @@ export class PostStartService {
 
     constructor(private readonly state: PluginStateService) {}
 
+    @TrackedMutation('sync', true)
     public run(metadata: TNodeMetadata | undefined): void {
         if (!this.state.plugins.postStart) return;
         if (!this.state.postStart.isEnabled) return;

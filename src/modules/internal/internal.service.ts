@@ -1,3 +1,7 @@
+import { PlainConfigServeWitness } from '@common/management/plain-config-serve';
+import { RecoveryLease, targetMutationAdmission } from '@common/management/target-mutation-admission';
+import { TrackedMutation } from '@common/management/target-mutation-admission';
+
 import { getSemaphore } from '@henrygd/semaphore';
 import ems from 'enhanced-ms';
 import pMap from 'p-map';
@@ -17,21 +21,33 @@ export class InternalService {
     private emptyConfigHash: null | string = null;
     private inboundsHashMap: Map<string, HashedSet> = new Map();
     private xtlsConfigInbounds: Set<string> = new Set();
+    private readonly plainServeWitness = new PlainConfigServeWitness();
 
     constructor() {}
 
     public async getXrayConfig(): Promise<Record<string, unknown>> {
-        if (!this.xrayConfig) {
-            return {};
-        }
-
-        return this.xrayConfig;
+        // Actual token-protected Xray config endpoint reading the exact
+        // in-memory wire document during the forced restart.
+        this.plainServeWitness.observe(this.xrayConfig);
+        return this.xrayConfig ?? {};
     }
 
+    public armPlainServeWitness(lease: RecoveryLease, expected: string): void {
+        targetMutationAdmission.assertXrayRecovery(lease);
+        this.plainServeWitness.arm(lease,expected,this.xrayConfig);
+    }
+
+    public finishPlainServeWitness(lease: RecoveryLease, expected: string): number {
+        targetMutationAdmission.assertXrayRecovery(lease);
+        return this.plainServeWitness.finish(lease,expected,this.xrayConfig);
+    }
+
+    @TrackedMutation()
     public setXrayConfig(config: Record<string, unknown>): void {
         this.xrayConfig = config;
     }
 
+    @TrackedMutation('async')
     public async extractUsersFromConfig(
         hashes: StartXrayCommand.Request['internals']['hashes'],
         newConfig: Record<string, unknown>,
@@ -150,6 +166,7 @@ export class InternalService {
         }
     }
 
+    @TrackedMutation('async')
     public async addUserToInbound(inboundTag: string, user: string): Promise<void> {
         await this.mutex.acquire();
 
@@ -174,6 +191,7 @@ export class InternalService {
         }
     }
 
+    @TrackedMutation('async')
     public async removeUserFromInbound(inboundTag: string, user: string): Promise<void> {
         await this.mutex.acquire();
 
@@ -203,10 +221,12 @@ export class InternalService {
         return this.xtlsConfigInbounds;
     }
 
+    @TrackedMutation()
     public addXtlsConfigInbound(inboundTag: string): void {
         this.xtlsConfigInbounds.add(inboundTag);
     }
 
+    @TrackedMutation()
     public cleanup(): void {
         this.logger.log('Cleaning up internal service.');
 

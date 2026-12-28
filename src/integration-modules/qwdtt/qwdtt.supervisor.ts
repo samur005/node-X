@@ -1,3 +1,5 @@
+import { TrackedMutation, targetMutationAdmission } from '@common/management/target-mutation-admission';
+
 import type { IQwdttSidecarConfig, IQwdttTrafficEntry } from './qwdtt.types';
 
 import { ChildProcess, spawn } from 'node:child_process';
@@ -33,6 +35,7 @@ export class QwdttSupervisorService implements OnApplicationShutdown {
     private lastError = '';
     private lastExit = '';
     private enabled = false;
+    private currentConfig: IQwdttSidecarConfig | null = null;
     private configDir = DEFAULT_QWDTT_CONFIG_DIR;
     private restartTimer: NodeJS.Timeout | null = null;
     private failStreak = 0;
@@ -85,7 +88,10 @@ export class QwdttSupervisorService implements OnApplicationShutdown {
         return trafficFromDatabase(db);
     }
 
+    @TrackedMutation('async', true,'qwdtt')
     public async reconcile(config: IQwdttSidecarConfig): Promise<{ error: string | null }> {
+        this.currentConfig = config;
+        this.clearRestart();
         this.enabled = config.enabled;
         this.configDir = config.configDir?.trim() || DEFAULT_QWDTT_CONFIG_DIR;
 
@@ -102,6 +108,7 @@ export class QwdttSupervisorService implements OnApplicationShutdown {
         }
 
         try {
+            if(targetMutationAdmission.inCombinedSidecar('qwdtt')&&this.isRunning())await this.stop();
             await this.writeUsers(config);
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
@@ -137,7 +144,10 @@ export class QwdttSupervisorService implements OnApplicationShutdown {
         return { error: null };
     }
 
+    @TrackedMutation('async', true)
     public async onApplicationShutdown(): Promise<void> {
+        this.enabled = false;
+        this.currentConfig = null;
         await this.stop();
     }
 
@@ -170,6 +180,7 @@ export class QwdttSupervisorService implements OnApplicationShutdown {
         return args;
     }
 
+    @TrackedMutation('sync', true,'qwdtt')
     private start(args: string[]): string | null {
         const bin = this.binaryPath();
         if (!this.binaryFound()) {
@@ -190,16 +201,29 @@ export class QwdttSupervisorService implements OnApplicationShutdown {
         child.stdout?.on('data', (buf: Buffer) => this.capture(buf));
         child.stderr?.on('data', (buf: Buffer) => this.capture(buf));
         child.on('error', (error) => {
+            targetMutationAdmission.noteRuntimeInvalidation();
             this.lastError = `qwdtt: starting server: ${error.message}`;
             this.logger.error(this.lastError);
+            if (this.child === child) {
+                this.child = null;
+                this.startedAt = null;
+                if (!this.stopping && this.currentConfig?.enabled) {
+                    this.scheduleRestart(this.currentConfig);
+                }
+            }
         });
         child.on('exit', (code, signal) => {
+            targetMutationAdmission.noteSidecarExit('qwdtt',child);
             if (this.child === child) {
                 this.child = null;
                 this.startedAt = null;
                 this.lastExit = signal ? `signal ${signal}` : `exit ${code ?? '?'}`;
                 if (!this.stopping) {
                     this.logger.warn(`qwdtt: server exited (${this.lastExit})`);
+                    if (this.currentConfig?.enabled) {
+                        this.argsFingerprint = '';
+                        this.scheduleRestart(this.currentConfig);
+                    }
                 }
             }
         });
@@ -208,6 +232,7 @@ export class QwdttSupervisorService implements OnApplicationShutdown {
         return null;
     }
 
+    @TrackedMutation('sync', true,'qwdtt')
     private sighup(): void {
         if (!this.child?.pid) {
             return;
@@ -221,6 +246,7 @@ export class QwdttSupervisorService implements OnApplicationShutdown {
         }
     }
 
+    @TrackedMutation('async', true,'qwdtt')
     private async stop(): Promise<void> {
         this.clearRestart();
         const child = this.child;
@@ -230,6 +256,7 @@ export class QwdttSupervisorService implements OnApplicationShutdown {
         }
         this.stopping = true;
         const pid = child.pid;
+        targetMutationAdmission.expectSidecarExit('qwdtt',child);
         const exited = new Promise<void>((resolve) => {
             const done = () => resolve();
             child.once('exit', done);
@@ -237,7 +264,10 @@ export class QwdttSupervisorService implements OnApplicationShutdown {
         try {
             process.kill(pid, 'SIGTERM');
         } catch {
+            if(targetMutationAdmission.inCombinedSidecar('qwdtt'))throw new Error('COMBINED_SIDECAR_STOP_UNCERTAIN');
             this.child = null;
+            this.startedAt = null;
+            this.stopping = false;
             return;
         }
         const timedOut = await this.wait(exited, STOP_GRACE_MS);
@@ -249,6 +279,7 @@ export class QwdttSupervisorService implements OnApplicationShutdown {
             }
             await this.wait(exited, STOP_FORCE_MS);
         }
+        if(targetMutationAdmission.inCombinedSidecar('qwdtt')&&child.exitCode===null&&child.signalCode===null)throw new Error('COMBINED_SIDECAR_STOP_UNCERTAIN');
         this.child = null;
         this.startedAt = null;
         this.stopping = false;
@@ -256,10 +287,18 @@ export class QwdttSupervisorService implements OnApplicationShutdown {
 
     private scheduleRestart(config: IQwdttSidecarConfig): void {
         this.clearRestart();
+        if (!this.enabled || config !== this.currentConfig) return;
         this.failStreak += 1;
         const delay = RESTART_DELAY_MS * Math.min(this.failStreak, 6);
         this.restartTimer = setTimeout(() => {
-            void this.reconcile(config);
+            this.restartTimer = null;
+            if (!this.enabled || config !== this.currentConfig || this.stopping) return;
+            void Promise.resolve()
+                .then(() => {
+                    if (!this.enabled || config !== this.currentConfig || this.stopping) return;
+                    return this.reconcile(config);
+                })
+                .catch(() => this.logger.warn('Deferred reconciliation refused or failed'));
         }, delay);
         this.restartTimer.unref();
     }

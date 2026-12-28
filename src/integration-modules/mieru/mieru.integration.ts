@@ -1,6 +1,8 @@
+import { TrackedMutation } from '@common/management/target-mutation-admission';
+
 import { Injectable, Logger, Module } from '@nestjs/common';
 
-import {
+import type {
     INodeIntegration,
     INodeIntegrationDescriptor,
     INodeIntegrationResult,
@@ -9,6 +11,7 @@ import {
 import { MieruSupervisorService } from './mieru.supervisor';
 import {
     disabledMieruConfig,
+    type IMieruSidecarConfig,
     MIERU_INTEGRATION_KEY,
     sanitizeMieruSyncRequest,
 } from './mieru.types';
@@ -22,6 +25,9 @@ export class MieruIntegrationService implements INodeIntegration {
 
     constructor(private readonly supervisor: MieruSupervisorService) {}
 
+    public combinedPort(){return {status:()=>this.supervisor.status(),reconcile:(config:IMieruSidecarConfig)=>this.supervisor.reconcile(config),ready:()=>this.supervisor.combinedProxyReady()};}
+
+    @TrackedMutation('async', true)
     public async sync(options: INodeIntegrationStartOptions): Promise<INodeIntegrationResult> {
         const raw = options.integrationConfig[MIERU_INTEGRATION_KEY];
         const config = sanitizeMieruSyncRequest(raw);
@@ -32,6 +38,7 @@ export class MieruIntegrationService implements INodeIntegration {
         return { error };
     }
 
+    @TrackedMutation('async', true)
     public async stop(): Promise<void> {
         await this.supervisor.reconcile(disabledMieruConfig());
     }

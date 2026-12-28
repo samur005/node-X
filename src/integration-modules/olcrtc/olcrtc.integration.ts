@@ -1,8 +1,10 @@
+import { TrackedMutation } from '@common/management/target-mutation-admission';
+
 import type { IOlcrtcSidecarConfig } from './olcrtc.types';
 
 import { Injectable, Logger, Module } from '@nestjs/common';
 
-import {
+import type {
     INodeIntegration,
     INodeIntegrationDescriptor,
     INodeIntegrationResult,
@@ -22,6 +24,7 @@ export class OlcrtcIntegrationService implements INodeIntegration {
 
     constructor(private readonly supervisor: OlcrtcSupervisorService) {}
 
+    @TrackedMutation('async', true)
     public async sync(options: INodeIntegrationStartOptions): Promise<INodeIntegrationResult> {
         const payload = this.readPayload(options.integrationConfig);
         if (!payload) {
@@ -36,6 +39,7 @@ export class OlcrtcIntegrationService implements INodeIntegration {
         return { error };
     }
 
+    @TrackedMutation('async', true)
     public async stop(): Promise<void> {
         await this.supervisor.reconcile(DISABLED);
     }

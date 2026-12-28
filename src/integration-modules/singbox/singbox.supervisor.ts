@@ -1,3 +1,5 @@
+import { TrackedMutation, targetMutationAdmission } from '@common/management/target-mutation-admission';
+
 import { ChildProcess, spawn, spawnSync } from 'node:child_process';
 import { accessSync, constants as fsConstants } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -173,7 +175,10 @@ export class SingboxSupervisorService implements OnApplicationShutdown {
         }
     }
 
+    @TrackedMutation('async', true,'singbox')
     public async reconcile(config: ISingboxSidecarConfig): Promise<{ error: string | null }> {
+        this.clearRestart();
+        if(targetMutationAdmission.inCombinedSidecar('singbox')){for(const i of [config.anytls,config.naive])if(i&&(i.tls.auto||i.tls.certificatePath||i.tls.keyPath||!i.tls.certificate||!i.tls.key))throw new Error('FLEET_EXACT_PEM_REQUIRED');if(this.isRunning())await this.stop();}
         this.enabled = config.enabled;
         this.lastConfig = config;
         this.configDir = process.env[ENV_SINGBOX_CONFIG_DIR]?.trim() || DEFAULT_SINGBOX_CONFIG_DIR;
@@ -241,7 +246,9 @@ export class SingboxSupervisorService implements OnApplicationShutdown {
         }
     }
 
+    @TrackedMutation('async', true)
     public async onApplicationShutdown(): Promise<void> {
+        this.enabled=false;this.lastConfig=null;
         this.clearCertRecheck();
         await this.stop();
     }
@@ -261,7 +268,7 @@ export class SingboxSupervisorService implements OnApplicationShutdown {
             Number.isFinite(fromEnv) && fromEnv >= 1000 ? fromEnv : DEFAULT_CERT_RECHECK_MS;
         this.certRecheckTimer = setInterval(() => {
             if (this.lastConfig === config) {
-                void this.reconcile(config);
+                void Promise.resolve().then(() => this.reconcile(config)).catch(() => this.logger.warn('Deferred reconciliation refused or failed'));
             }
         }, every);
         this.certRecheckTimer.unref();
@@ -479,6 +486,7 @@ export class SingboxSupervisorService implements OnApplicationShutdown {
         return { listen };
     }
 
+    @TrackedMutation('async', true,'singbox')
     private async start(configPath: string): Promise<string | null> {
         const bin = this.binaryPath();
         if (!this.binaryFound()) {
@@ -500,12 +508,15 @@ export class SingboxSupervisorService implements OnApplicationShutdown {
         child.stdout?.on('data', (buf: Buffer) => this.capture(buf));
         child.stderr?.on('data', (buf: Buffer) => this.capture(buf));
         child.on('error', (error) => {
+            targetMutationAdmission.noteRuntimeInvalidation();
             this.lastError = `sing-box: starting sidecar: ${error.message}`;
             this.logger.error(this.lastError);
         });
 
+        let ready=false;
         const earlyExit = this.waitForExit(child, START_PROBE_MS);
         child.on('exit', (code, signal) => {
+            targetMutationAdmission.noteSidecarExit('singbox',child);
             // Its in-memory counters are gone; keep what it had counted.
             this.traffic.newGeneration();
             if (this.child === child) {
@@ -515,6 +526,7 @@ export class SingboxSupervisorService implements OnApplicationShutdown {
                 this.lastExit = signal ? `signal ${signal}` : `exit ${code ?? '?'}`;
                 if (!this.stopping) {
                     this.logger.warn(`sing-box: sidecar exited (${this.lastExit})`);
+                    if(ready&&this.enabled&&this.lastConfig){this.configFingerprint='';this.scheduleRestart();}
                 }
             }
         });
@@ -528,6 +540,7 @@ export class SingboxSupervisorService implements OnApplicationShutdown {
             return message;
         }
 
+        ready=true;
         this.versionCache = this.readVersion();
         this.logger.log(
             `sing-box: sidecar started (${bin}, ${this.versionCache ?? PINNED_VERSION})`,
@@ -549,6 +562,7 @@ export class SingboxSupervisorService implements OnApplicationShutdown {
         }
     }
 
+    @TrackedMutation('async', true,'singbox')
     private async stop(): Promise<void> {
         this.clearRestart();
         const child = this.child;
@@ -557,9 +571,11 @@ export class SingboxSupervisorService implements OnApplicationShutdown {
             return;
         }
         // Last reading before the counters disappear with the process.
-        await this.pollStats();
         this.stopping = true;
+        await this.pollStats();
+        if(child.exitCode!==null||child.signalCode!==null||this.child!==child){this.clearRestart();this.stopping=false;return;}
         const pid = child.pid;
+        targetMutationAdmission.expectSidecarExit('singbox',child);
         const exited = new Promise<void>((resolve) => {
             const done = () => resolve();
             child.once('exit', done);
@@ -567,6 +583,7 @@ export class SingboxSupervisorService implements OnApplicationShutdown {
         try {
             process.kill(pid, 'SIGTERM');
         } catch {
+            if(targetMutationAdmission.inCombinedSidecar('singbox'))throw new Error('FLEET_SIDECAR_STOP_UNCERTAIN');
             this.child = null;
             return;
         }
@@ -579,6 +596,7 @@ export class SingboxSupervisorService implements OnApplicationShutdown {
             }
             await this.wait(exited, STOP_FORCE_MS);
         }
+        if(targetMutationAdmission.inCombinedSidecar('singbox')&&child.exitCode===null&&child.signalCode===null)throw new Error('FLEET_SIDECAR_STOP_UNCERTAIN');
         this.child = null;
         this.startedAt = null;
         this.stopping = false;
@@ -587,13 +605,14 @@ export class SingboxSupervisorService implements OnApplicationShutdown {
     private scheduleRestart(): void {
         this.clearRestart();
         const config = this.lastConfig;
-        if (!config) {
+        if (!config||!config.enabled||!this.enabled||!hasActiveInbounds(config)) {
             return;
         }
         this.failStreak += 1;
         const delay = RESTART_DELAY_MS * Math.min(this.failStreak, 6);
         this.restartTimer = setTimeout(() => {
-            void this.reconcile(config);
+            this.restartTimer=null;if(!this.enabled||this.lastConfig!==config||this.stopping)return;
+            void Promise.resolve().then(() => {if(this.enabled&&this.lastConfig===config&&!this.stopping)return this.reconcile(config);}).catch(() => this.logger.warn('Deferred reconciliation refused or failed'));
         }, delay);
         this.restartTimer.unref();
     }

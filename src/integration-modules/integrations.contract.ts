@@ -21,6 +21,7 @@ export interface INodeIntegration {
     sync(options: INodeIntegrationStartOptions): Promise<INodeIntegrationResult>;
 
     stop(): Promise<void>;
+    combinedPort?(): unknown;
 }
 
 export interface INodeIntegrationDescriptor {

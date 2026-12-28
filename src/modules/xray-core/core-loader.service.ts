@@ -1,3 +1,5 @@
+import { TrackedMutation } from '@common/management/target-mutation-admission';
+
 import { chmod, readFile, readlink, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import prettyBytes from 'pretty-bytes';
 import { z } from 'zod';
@@ -40,6 +42,7 @@ interface ICoreMarker {
 export class CoreLoaderService {
     private readonly logger = new Logger(CoreLoaderService.name);
 
+    @TrackedMutation('async', true)
     public async prepare(geodata: unknown): Promise<void> {
         const parsed = CoreSchema.safeParse(geodata ?? {});
 

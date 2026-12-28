@@ -1,3 +1,5 @@
+import { TrackedMutation } from '@common/management/target-mutation-admission';
+
 import { open, stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import pMap from 'p-map';
@@ -37,6 +39,7 @@ type IGeodataAsset = z.infer<typeof AssetsSchema>['assets'][number];
 export class GeodataService {
     private readonly logger = new Logger(GeodataService.name);
 
+    @TrackedMutation('async', true)
     public async prepare(geodata: unknown): Promise<void> {
         if (geodata === undefined) return;
 

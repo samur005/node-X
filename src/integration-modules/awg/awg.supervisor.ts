@@ -1,3 +1,5 @@
+import { TrackedMutation, targetMutationAdmission } from '@common/management/target-mutation-admission';
+
 import type { IAwgPeerTraffic, IAwgSidecarConfig, IAwgSidecarStatus } from './awg.types';
 
 import { ChildProcess, spawn } from 'node:child_process';
@@ -89,8 +91,11 @@ export class AwgSupervisorService implements OnApplicationShutdown {
         return sanitizeAwgTraffic(file?.traffic);
     }
 
+    @TrackedMutation('async', true,'awg')
     public async reconcile(config: IAwgSidecarConfig): Promise<{ error: string | null }> {
         const sanitized = sanitizeAwgSyncRequest(config);
+        this.clearRestart();
+        if(targetMutationAdmission.inCombinedSidecar('awg')&&this.isRunning())await this.stop();
         this.enabled = sanitized.enabled;
         this.configDir = this.resolveConfigDir(sanitized.configDir);
         this.latestConfig = sanitized;
@@ -135,7 +140,9 @@ export class AwgSupervisorService implements OnApplicationShutdown {
         return { error: null };
     }
 
+    @TrackedMutation('async', true)
     public async onApplicationShutdown(): Promise<void> {
+        this.enabled=false;this.latestConfig=null;
         await this.stop();
     }
 
@@ -176,6 +183,7 @@ export class AwgSupervisorService implements OnApplicationShutdown {
         }
     }
 
+    @TrackedMutation('sync', true,'awg')
     private start(): string | null {
         const bin = this.binaryPath();
         if (!this.binaryFound()) {
@@ -195,10 +203,12 @@ export class AwgSupervisorService implements OnApplicationShutdown {
         child.stdout?.on('data', (buf: Buffer) => this.capture(buf));
         child.stderr?.on('data', (buf: Buffer) => this.capture(buf));
         child.on('error', (error) => {
+            targetMutationAdmission.noteRuntimeInvalidation();
             this.lastError = `awg: starting sidecar: ${error.message}`;
             this.logger.error(this.lastError);
         });
         child.on('exit', (code, signal) => {
+            targetMutationAdmission.noteSidecarExit('awg',child);
             if (this.child === child) {
                 this.child = null;
                 this.lastExit = signal ? `signal ${signal}` : `exit ${code ?? '?'}`;
@@ -215,6 +225,7 @@ export class AwgSupervisorService implements OnApplicationShutdown {
         return null;
     }
 
+    @TrackedMutation('sync', true,'awg')
     private sighup(): void {
         if (!this.child?.pid) {
             return;
@@ -228,6 +239,7 @@ export class AwgSupervisorService implements OnApplicationShutdown {
         }
     }
 
+    @TrackedMutation('async', true,'awg')
     private async stop(): Promise<void> {
         this.clearRestart();
         const child = this.child;
@@ -237,6 +249,7 @@ export class AwgSupervisorService implements OnApplicationShutdown {
         }
         this.stopping = true;
         const pid = child.pid;
+        targetMutationAdmission.expectSidecarExit('awg',child);
         const exited = new Promise<void>((resolve) => {
             const done = () => resolve();
             child.once('exit', done);
@@ -244,6 +257,7 @@ export class AwgSupervisorService implements OnApplicationShutdown {
         try {
             process.kill(pid, 'SIGTERM');
         } catch {
+            if(targetMutationAdmission.inCombinedSidecar('awg'))throw new Error('FLEET_SIDECAR_STOP_UNCERTAIN');
             this.child = null;
             return;
         }
@@ -256,16 +270,19 @@ export class AwgSupervisorService implements OnApplicationShutdown {
             }
             await this.wait(exited, STOP_FORCE_MS);
         }
+        if(targetMutationAdmission.inCombinedSidecar('awg')&&child.exitCode===null&&child.signalCode===null)throw new Error('FLEET_SIDECAR_STOP_UNCERTAIN');
         this.child = null;
         this.stopping = false;
     }
 
     private scheduleRestart(config: IAwgSidecarConfig): void {
         this.clearRestart();
+        if(!this.enabled||this.latestConfig!==config)return;
         this.failStreak += 1;
         const delay = RESTART_DELAY_MS * Math.min(this.failStreak, 6);
         this.restartTimer = setTimeout(() => {
-            void this.reconcile(config);
+            this.restartTimer=null;if(!this.enabled||this.latestConfig!==config||this.stopping)return;
+            void Promise.resolve().then(() => {if(this.enabled&&this.latestConfig===config&&!this.stopping)return this.reconcile(config);}).catch(() => this.logger.warn('Deferred reconciliation refused or failed'));
         }, delay);
         this.restartTimer.unref();
     }

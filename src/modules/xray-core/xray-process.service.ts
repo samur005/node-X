@@ -1,3 +1,5 @@
+import { TrackedMutation } from '@common/management/target-mutation-admission';
+
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { promisify } from 'node:util';
@@ -37,6 +39,7 @@ export class XrayProcessService {
         return existsSync(this.controlFifo);
     }
 
+    @TrackedMutation('async')
     public async stop(): Promise<void> {
         await execFileAsync(XrayProcessService.S6_SVC, [
             '-wd',
@@ -47,6 +50,7 @@ export class XrayProcessService {
         ]);
     }
 
+    @TrackedMutation('async')
     public async start(): Promise<void> {
         await execFileAsync(XrayProcessService.S6_SVC, [
             '-wu',

@@ -1,3 +1,5 @@
+import { TrackedMutation } from '@common/management/target-mutation-admission';
+
 import { hasCapNetAdmin, killSockets } from 'sockdestroy';
 
 import { IEventHandler, EventsHandler } from '@nestjs/cqrs';
@@ -23,6 +25,7 @@ export class DropConnectionsHandler implements IEventHandler<DropConnectionsEven
         }
     }
 
+    @TrackedMutation('async', true)
     async handle(event: DropConnectionsEvent) {
         const ct = getTime();
         try {

@@ -1,3 +1,5 @@
+import { TrackedMutation, targetMutationAdmission } from '@common/management/target-mutation-admission';
+
 import { ChildProcess, execFile, spawn, spawnSync } from 'node:child_process';
 import { accessSync, constants as fsConstants } from 'node:fs';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
@@ -149,6 +151,7 @@ export class MieruSupervisorService implements OnApplicationShutdown {
         });
     }
 
+    @TrackedMutation('async', true,'mieru')
     public async reconcile(config: IMieruSidecarConfig): Promise<{ error: string | null }> {
         this.config = config;
 
@@ -212,6 +215,7 @@ export class MieruSupervisorService implements OnApplicationShutdown {
         }
     }
 
+    @TrackedMutation('async', true)
     public async onApplicationShutdown(): Promise<void> {
         await this.stop();
     }
@@ -237,6 +241,7 @@ export class MieruSupervisorService implements OnApplicationShutdown {
         return env;
     }
 
+    @TrackedMutation('async', true,'mieru')
     private async start(configPath: string): Promise<string | null> {
         const bin = this.binaryPath();
         if (!this.binaryFound()) {
@@ -273,10 +278,15 @@ export class MieruSupervisorService implements OnApplicationShutdown {
         child.stdout?.on('data', (buf: Buffer) => this.capture(buf));
         child.stderr?.on('data', (buf: Buffer) => this.capture(buf));
         child.on('error', (error) => {
+            targetMutationAdmission.noteRuntimeInvalidation();
             this.lastError = `mieru: starting mita: ${error.message}`;
             this.logger.error(this.lastError);
         });
+        // A start attempt owns retries until readiness is observed. Afterwards
+        // an unexpected exit must schedule a fresh reconciliation itself.
+        let ready = false;
         child.on('exit', (code, signal) => {
+            targetMutationAdmission.noteSidecarExit('mieru',child);
             // Its in-memory counters are gone; keep what it had counted.
             this.traffic.newGeneration();
             if (this.child === child) {
@@ -285,6 +295,10 @@ export class MieruSupervisorService implements OnApplicationShutdown {
                 this.lastExit = signal ? `signal ${signal}` : `exit ${code ?? '?'}`;
                 if (!this.stopping) {
                     this.logger.warn(`mieru: mita exited (${this.lastExit})`);
+                    if (ready && this.config.enabled) {
+                        this.configFingerprint = '';
+                        this.scheduleRestart();
+                    }
                 }
             }
         });
@@ -304,6 +318,7 @@ export class MieruSupervisorService implements OnApplicationShutdown {
                 return `mieru: ${failed.replace(/^ERROR\s+/, '')}`;
             }
             if (this.proxyRunning()) {
+                ready = true;
                 this.versionCache = this.readVersion();
                 this.logger.log(
                     `mieru: mita started (${bin}, ${this.versionCache ?? PINNED_VERSION}, ` +
@@ -315,6 +330,8 @@ export class MieruSupervisorService implements OnApplicationShutdown {
         await this.stop();
         return `mieru: mita did not report RUNNING within ${START_TIMEOUT_MS / 1000}s${lastLineHint(startLines)}`;
     }
+
+    public combinedProxyReady():boolean{if(!targetMutationAdmission.inCombinedSidecar('mieru'))throw Error('COMBINED_SIDECAR_REFUSED');return this.proxyRunning();}
 
     private proxyRunning(): boolean {
         try {
@@ -344,6 +361,7 @@ export class MieruSupervisorService implements OnApplicationShutdown {
         }
     }
 
+    @TrackedMutation('async', true,'mieru')
     private async stop(): Promise<void> {
         this.clearRestart();
         const child = this.child;
@@ -351,16 +369,24 @@ export class MieruSupervisorService implements OnApplicationShutdown {
             this.child = null;
             return;
         }
-        // Last reading before the counters disappear with the process.
-        await this.pollMetrics();
+        // Mark intentional stop before the asynchronous final metrics read,
+        // so an exit during that read cannot arm an unexpected-exit retry.
         this.stopping = true;
+        await this.pollMetrics();
+        if (child.exitCode !== null || child.signalCode !== null || this.child !== child) {
+            this.clearRestart();
+            this.stopping = false;
+            return;
+        }
         const pid = child.pid;
+        targetMutationAdmission.expectSidecarExit('mieru',child);
         const exited = new Promise<void>((resolve) => {
             child.once('exit', () => resolve());
         });
         try {
             process.kill(pid, 'SIGTERM');
         } catch {
+            if(targetMutationAdmission.inCombinedSidecar('mieru'))throw new Error('COMBINED_SIDECAR_STOP_UNCERTAIN');
             this.child = null;
             this.stopping = false;
             return;
@@ -374,6 +400,7 @@ export class MieruSupervisorService implements OnApplicationShutdown {
             }
             await waitFor(exited, STOP_FORCE_MS);
         }
+        if(targetMutationAdmission.inCombinedSidecar('mieru')&&child.exitCode===null&&child.signalCode===null)throw new Error('COMBINED_SIDECAR_STOP_UNCERTAIN');
         this.child = null;
         this.startedAt = null;
         this.stopping = false;
@@ -388,7 +415,16 @@ export class MieruSupervisorService implements OnApplicationShutdown {
         this.failStreak += 1;
         const delay = RESTART_DELAY_MS * Math.min(this.failStreak, 6);
         this.restartTimer = setTimeout(() => {
-            void this.reconcile(config);
+            this.restartTimer = null;
+            // Do not reapply a captured configuration after disable or a
+            // different reconcile superseded it.
+            if (this.config !== config || !this.config.enabled || this.stopping) return;
+            void Promise.resolve()
+                .then(() => {
+                    if (this.config !== config || !this.config.enabled || this.stopping) return;
+                    return this.reconcile(config);
+                })
+                .catch(() => this.logger.warn('Deferred reconciliation refused or failed'));
         }, delay);
         this.restartTimer.unref();
     }

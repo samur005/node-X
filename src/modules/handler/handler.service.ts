@@ -1,3 +1,5 @@
+import { TrackedMutation } from '@common/management/target-mutation-admission';
+
 import ems from 'enhanced-ms';
 import { hasCapNetAdmin } from 'sockdestroy';
 
@@ -52,6 +54,7 @@ export class HandlerService implements OnModuleInit {
         }
     }
 
+    @TrackedMutation('async', true)
     public async addUser(data: AddUserRequestDto): Promise<TResult<AddUserResponseModel>> {
         try {
             const { data: requestData, hashData } = data;
@@ -194,6 +197,7 @@ export class HandlerService implements OnModuleInit {
         }
     }
 
+    @TrackedMutation('async', true)
     public async removeUser(data: RemoveUserRequestDto): Promise<TResult<RemoveUserResponseModel>> {
         try {
             const { username, hashData } = data;
@@ -239,6 +243,7 @@ export class HandlerService implements OnModuleInit {
         }
     }
 
+    @TrackedMutation('async', true)
     public async addUsers(data: AddUsersRequestDto): Promise<TResult<AddUserResponseModel>> {
         const tm = performance.now();
         try {
@@ -362,6 +367,7 @@ export class HandlerService implements OnModuleInit {
         }
     }
 
+    @TrackedMutation('async', true)
     public async removeUsers(
         data: RemoveUsersRequestDto,
     ): Promise<TResult<RemoveUserResponseModel>> {
@@ -425,6 +431,7 @@ export class HandlerService implements OnModuleInit {
         }
     }
 
+    @TrackedMutation('async', true)
     public async dropUsersConnections(
         data: DropUsersConnectionsRequestDto,
     ): Promise<TResult<GenericResponseModel>> {
@@ -443,6 +450,7 @@ export class HandlerService implements OnModuleInit {
         }
     }
 
+    @TrackedMutation('async', true)
     public async dropIps(data: DropIpsRequestDto): Promise<TResult<GenericResponseModel>> {
         try {
             const { ips } = data;
@@ -480,6 +488,7 @@ export class HandlerService implements OnModuleInit {
         }
     }
 
+    @TrackedMutation('async', true)
     public async removeOutbound(tag: string): Promise<void> {
         try {
             await this.xtlsApi.handler.rawClient.removeOutbound({

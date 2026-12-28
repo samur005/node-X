@@ -1,3 +1,6 @@
+import type { CombinedPorts } from '@common/management/combined-runtime-executor';
+import { TrackedMutation,targetMutationAdmission,type RecoveryLease } from '@common/management/target-mutation-admission';
+
 import { Inject, Injectable, Logger } from '@nestjs/common';
 
 import { TNodeMetadata } from '@libs/contracts/models';
@@ -20,6 +23,7 @@ export class IntegrationsService {
         }
     }
 
+    @TrackedMutation('async', true)
     public async sync(
         integrationConfig: unknown | undefined,
         nodeMetadata: TNodeMetadata | undefined,
@@ -49,6 +53,7 @@ export class IntegrationsService {
         return { error: errors.length > 0 ? errors.join('; ') : null };
     }
 
+    @TrackedMutation('async', true)
     public async stop(): Promise<void> {
         for (const integration of this.integrations) {
             try {
@@ -57,6 +62,12 @@ export class IntegrationsService {
                 this.logger.warn(`Failed to stop integration "${integration.name}": ${error}`);
             }
         }
+    }
+
+    public qualifiedCombinedPorts(lease:RecoveryLease):CombinedPorts{
+        targetMutationAdmission.assertCombinedRecovery(lease);const q=this.integrations.filter(x=>x.name==='qwdtt'),m=this.integrations.filter(x=>x.name==='mieru');
+        if(q.length!==1||m.length!==1||!q[0].combinedPort||!m[0].combinedPort)throw Error('COMBINED_PORTS_UNAVAILABLE');
+        return {qwdtt:q[0].combinedPort(),mieru:m[0].combinedPort()} as CombinedPorts;
     }
 
     private asRecord(value: unknown): Record<string, unknown> {

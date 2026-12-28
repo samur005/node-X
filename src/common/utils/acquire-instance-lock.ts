@@ -4,14 +4,14 @@ const INSTANCE_LOCK_SOCKET = '\0rwnode-lock' as const;
 
 let _lockServer: net.Server | null = null;
 
-export function acquireInstanceLock(): Promise<boolean> {
+export function acquireInstanceLock(strict=false): Promise<boolean> {
     return new Promise((resolve) => {
         const server = net.createServer();
 
         server.on('connection', (socket) => socket.destroy());
 
         server.on('error', (error: NodeJS.ErrnoException) => {
-            resolve(error.code !== 'EADDRINUSE');
+            resolve(!strict && error.code !== 'EADDRINUSE');
         });
 
         try {
@@ -22,7 +22,7 @@ export function acquireInstanceLock(): Promise<boolean> {
                 resolve(true);
             });
         } catch {
-            resolve(true);
+            resolve(!strict);
         }
     });
 }

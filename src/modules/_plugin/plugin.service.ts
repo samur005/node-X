@@ -1,3 +1,5 @@
+import { TrackedMutation } from '@common/management/target-mutation-admission';
+
 import { hasher } from 'node-object-hash';
 
 import { Injectable, Logger } from '@nestjs/common';
@@ -29,6 +31,7 @@ export class PluginService {
         private readonly queryBus: QueryBus,
     ) {}
 
+    @TrackedMutation('async', true)
     public async sync(body: SyncRequestDto): Promise<TResult<GenericResponseModel>> {
         try {
             const { plugin } = body;
@@ -135,6 +138,7 @@ export class PluginService {
             return ok(new GenericResponseModel(false));
         }
     }
+    @TrackedMutation('async', true)
     public async resetPlugins(): Promise<void> {
         this.state.resetState();
         this.state.cleanUpActivePlugin();

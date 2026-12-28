@@ -1,3 +1,5 @@
+import { TrackedMutation, targetMutationAdmission } from '@common/management/target-mutation-admission';
+
 import type {
     IOlcrtcKeyEntry,
     IOlcrtcKeyTraffic,
@@ -16,11 +18,8 @@ import process from 'node:process';
 
 import { Injectable, Logger, OnApplicationShutdown } from '@nestjs/common';
 
-import {
-    generateOlcrtcRoom,
-    IOlcrtcGenerateRoomRequest,
-    IOlcrtcGenerateRoomResult,
-} from './olcrtc.rooms';
+import { generateOlcrtcRoom } from './olcrtc.rooms';
+import type { IOlcrtcGenerateRoomRequest, IOlcrtcGenerateRoomResult } from './olcrtc.rooms';
 import {
     buildOlcrtcKeysFile,
     buildOlcrtcServerYaml,
@@ -153,6 +152,7 @@ export class OlcrtcSupervisorService implements OnApplicationShutdown {
         return olcrtcTrafficFromStats(stats, this.keys);
     }
 
+    @TrackedMutation('async', true)
     public async generateRoom(
         request: IOlcrtcGenerateRoomRequest,
     ): Promise<IOlcrtcGenerateRoomResult> {
@@ -176,13 +176,17 @@ export class OlcrtcSupervisorService implements OnApplicationShutdown {
     }
 
     /** Serialized: a slow room generation must not interleave with another sync. */
+    @TrackedMutation('async', true,'olcrtc')
     public reconcile(config: IOlcrtcSidecarConfig): Promise<IOlcrtcSyncResult> {
+        this.clearRestart();
         const run = this.queue.then(() => this.reconcileNow(config));
         this.queue = run.catch(() => undefined);
         return run;
     }
 
+    @TrackedMutation('async', true)
     public async onApplicationShutdown(): Promise<void> {
+        this.enabled=false;this.latestConfig=null;
         await this.stop();
     }
 
@@ -206,6 +210,7 @@ export class OlcrtcSupervisorService implements OnApplicationShutdown {
 
     private async reconcileNow(config: IOlcrtcSidecarConfig): Promise<IOlcrtcSyncResult> {
         const sanitized = sanitizeOlcrtcSyncRequest(config);
+        if(targetMutationAdmission.inCombinedSidecar('olcrtc')){if(sanitized.enabled&&(!sanitized.instance?.roomId||sanitized.instance.autoGenerateRoom))throw new Error('FLEET_FIXED_ROOM_REQUIRED');if(this.isRunning())await this.stop();}
         this.enabled = sanitized.enabled;
         this.configDir = this.resolveConfigDir(sanitized.configDir);
         this.latestConfig = sanitized;
@@ -422,6 +427,7 @@ export class OlcrtcSupervisorService implements OnApplicationShutdown {
         return this.version || undefined;
     }
 
+    @TrackedMutation('sync', true,'olcrtc')
     private start(): string | null {
         const bin = this.binaryPath();
         if (!this.binaryFound()) {
@@ -443,10 +449,12 @@ export class OlcrtcSupervisorService implements OnApplicationShutdown {
         child.stdout?.on('data', (buf: Buffer) => this.capture(buf));
         child.stderr?.on('data', (buf: Buffer) => this.capture(buf));
         child.on('error', (error) => {
+            targetMutationAdmission.noteRuntimeInvalidation();
             this.lastError = `olcrtc: starting sidecar: ${error.message}`;
             this.logger.error(this.lastError);
         });
         child.on('exit', (code, signal) => {
+            targetMutationAdmission.noteSidecarExit('olcrtc',child);
             if (this.child !== child) {
                 return;
             }
@@ -468,6 +476,7 @@ export class OlcrtcSupervisorService implements OnApplicationShutdown {
         return null;
     }
 
+    @TrackedMutation('sync', true,'olcrtc')
     private sighup(): void {
         if (!this.child?.pid) {
             return;
@@ -480,6 +489,7 @@ export class OlcrtcSupervisorService implements OnApplicationShutdown {
         }
     }
 
+    @TrackedMutation('async', true,'olcrtc')
     private async stop(): Promise<void> {
         this.clearRestart();
         const child = this.child;
@@ -489,12 +499,14 @@ export class OlcrtcSupervisorService implements OnApplicationShutdown {
         }
         this.stopping = true;
         const pid = child.pid;
+        targetMutationAdmission.expectSidecarExit('olcrtc',child);
         const exited = new Promise<void>((resolve) => {
             child.once('exit', () => resolve());
         });
         try {
             process.kill(pid, 'SIGTERM');
         } catch {
+            if(targetMutationAdmission.inCombinedSidecar('olcrtc'))throw new Error('FLEET_SIDECAR_STOP_UNCERTAIN');
             this.child = null;
             this.stopping = false;
             return;
@@ -508,6 +520,7 @@ export class OlcrtcSupervisorService implements OnApplicationShutdown {
             }
             await this.wait(exited, STOP_FORCE_MS);
         }
+        if(targetMutationAdmission.inCombinedSidecar('olcrtc')&&child.exitCode===null&&child.signalCode===null)throw new Error('FLEET_SIDECAR_STOP_UNCERTAIN');
         this.child = null;
         this.startedAt = null;
         this.stopping = false;
@@ -515,10 +528,12 @@ export class OlcrtcSupervisorService implements OnApplicationShutdown {
 
     private scheduleRestart(config: IOlcrtcSidecarConfig): void {
         this.clearRestart();
+        if(!this.enabled||this.latestConfig!==config)return;
         this.failStreak += 1;
         const delay = RESTART_DELAY_MS * Math.min(this.failStreak, 6);
         this.restartTimer = setTimeout(() => {
-            void this.reconcile(config);
+            this.restartTimer=null;if(!this.enabled||this.latestConfig!==config||this.stopping)return;
+            void Promise.resolve().then(() => {if(this.enabled&&this.latestConfig===config&&!this.stopping)return this.reconcile(config);}).catch(() => this.logger.warn('Deferred reconciliation refused or failed'));
         }, delay);
         this.restartTimer.unref();
     }
