@@ -1,0 +1,92 @@
+name: Publish tested Remnawave X V62 node candidate
+on:
+  push:
+    branches: [release/v62-candidate]
+    paths: ['.github/workflows/publish-v62-candidate.yml']
+permissions:
+  contents: write
+  packages: write
+concurrency:
+  group: rwx-v62-node-candidate
+  cancel-in-progress: false
+env:
+  VERSION: 3.4.6-x.9-v62-rc1
+  IMAGE: ghcr.io/samur005/node-x
+  NODE_COMMIT: a5c189285cb959dc5c0cb74ae8895f12128b9439
+jobs:
+  publish:
+    if: github.repository == 'samur005/node-X' && github.ref == 'refs/heads/release/v62-candidate'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify exact node source
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$NODE_COMMIT"
+          test "$(git diff --name-only "$NODE_COMMIT" HEAD)" = '.github/workflows/publish-v62-candidate.yml'
+          test "$(sha256sum package-lock.json | cut -d' ' -f1)" = bb07f3d057c4ad4fde48bffa82c13187aedfe2f53a671f8bbb7e7fbb6cea97bf
+          test -z "$(git ls-remote --tags origin "refs/tags/$VERSION")"
+      - name: Build exact node Dockerfile with all integrations
+        run: |
+          set -euo pipefail
+          docker buildx build --platform linux/amd64 --load -f docker/Dockerfile --build-arg INTEGRATIONS=qwdtt,awg,olcrtc,singbox,mieru --label "org.opencontainers.image.version=$VERSION" --label "org.opencontainers.image.revision=$NODE_COMMIT" -t "$IMAGE:$VERSION" .
+          docker run --rm --entrypoint sh "$IMAGE:$VERSION" -ec 'node --check dist/main.js; cd dist; node -e "for(let n of [\"@kastov/body-parser-with-zstd\",\"lmdb\",\"nftables-napi\",\"msgpackr\",\"sockdestroy\"])require(n)"; for f in xray qwdtt awg olcrtc sing-box mita; do test -x /usr/local/bin/$f; done; /usr/local/bin/xray version | head -1; /usr/local/bin/olcrtc -version | grep -F v0.15.1; /usr/local/bin/sing-box version | grep -F 1.14.7; test -f /usr/local/lib/libcronet.so'
+      - name: Real isolated mTLS and JWT healthcheck on candidate node
+        run: |
+          set -euo pipefail
+          umask 077
+          d="$RUNNER_TEMP/rwx-node-tls"; mkdir -p "$d"; cd "$d"
+          trap 'docker rm -f rwx-v62-node >/dev/null 2>&1 || true; rm -rf "$d"' EXIT
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=rwx-candidate-CA' -keyout ca.key -out ca.crt -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign,cRLSign' >/dev/null 2>&1
+          openssl req -new -newkey rsa:2048 -nodes -subj '/CN=localhost' -keyout node.key -out node.csr >/dev/null 2>&1
+          printf 'subjectAltName=DNS:localhost,IP:127.0.0.1\nextendedKeyUsage=serverAuth\n' > node.ext
+          openssl x509 -req -in node.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 1 -extfile node.ext -out node.crt >/dev/null 2>&1
+          openssl req -new -newkey rsa:2048 -nodes -subj '/CN=rwx-candidate-client' -keyout client.key -out client.csr >/dev/null 2>&1
+          printf 'extendedKeyUsage=clientAuth\n' > client.ext
+          openssl x509 -req -in client.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 1 -extfile client.ext -out client.crt >/dev/null 2>&1
+          openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out jwt.key >/dev/null 2>&1
+          openssl pkey -in jwt.key -pubout -out jwt.pub
+          python3 - <<'PY'
+          import base64,json,subprocess,time
+          from pathlib import Path
+          def b(s):return base64.urlsafe_b64encode(s).rstrip(b'=').decode()
+          def js(o):return json.dumps(o,separators=(',',':')).encode()
+          r={k:Path(v).read_text() for k,v in {'caCertPem':'ca.crt','nodeCertPem':'node.crt','nodeKeyPem':'node.key','jwtPublicKey':'jwt.pub'}.items()}
+          payload=base64.b64encode(js(r)).decode()
+          Path('node.env').write_text('NODE_PORT=2222\nSECRET_KEY='+payload+'\nSNI_VERIFICATION=false\n')
+          msg=(b(js({'alg':'RS256','typ':'JWT'}))+'.'+b(js({'sub':'rwx-candidate-smoke','iat':int(time.time()),'exp':int(time.time())+600}))).encode()
+          sig=subprocess.check_output(['openssl','dgst','-sha256','-sign','jwt.key'],input=msg)
+          Path('token').write_text(msg.decode()+'.'+b(sig))
+          PY
+          if [ ! -c /dev/net/tun ]; then sudo modprobe tun || true; sudo mkdir -p /dev/net; sudo mknod /dev/net/tun c 10 200; sudo chmod 666 /dev/net/tun; fi
+          docker run -d --name rwx-v62-node --env-file node.env --cap-add NET_ADMIN --device /dev/net/tun -p 127.0.0.1:2222:2222 "$IMAGE:$VERSION"
+          token=$(cat token)
+          url=https://localhost:2222/node/xray/healthcheck
+          for i in {1..60}; do if curl -fsS --max-time 3 --cacert ca.crt --cert client.crt --key client.key -H "Authorization: Bearer $token" "$url" > health.json; then break; fi; sleep 2; done
+          jq -e '.response.isAlive == true and (.response.nodeVersion|type=="string")' health.json
+          if curl -fsS --max-time 4 --cacert ca.crt --cert client.crt --key client.key "$url" >/dev/null; then echo 'Missing JWT was accepted'; exit 1; fi
+          if curl -fsS --max-time 4 --cacert ca.crt -H "Authorization: Bearer $token" "$url" >/dev/null; then echo 'Missing client TLS certificate was accepted'; exit 1; fi
+          echo V62_NODE_MTLS_JWT_SMOKE_OK
+      - name: Publish only this verified candidate or image archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/release"; mkdir -p "$d"
+          docker image inspect "$IMAGE:$VERSION" --format '{{.Id}}' > "$d/IMAGE_ID.txt"
+          printf 'node=%s\narch=linux/amd64\n' "$NODE_COMMIT" > "$d/SOURCES.txt"
+          docker run --rm --entrypoint sh "$IMAGE:$VERSION" -ec 'sha256sum /usr/local/bin/xray /usr/local/bin/qwdtt /usr/local/bin/awg /usr/local/bin/olcrtc /usr/local/bin/sing-box /usr/local/bin/mita /usr/local/lib/libcronet.so' > "$d/SIDECAR_SHA256SUMS.txt"
+          docker save "$IMAGE:$VERSION" | gzip -n -1 > "$d/image-$VERSION-linux-amd64.tar.gz"
+          gzip -t "$d/image-$VERSION-linux-amd64.tar.gz"
+          if printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin && docker push "$IMAGE:$VERSION"; then
+            docker buildx imagetools inspect "$IMAGE:$VERSION" > "$d/GHCR_MANIFEST.txt"
+          else
+            printf '%s\n' 'Registry write unavailable; verified Docker archive is the installable candidate.' > "$d/GHCR_MANIFEST.txt"
+          fi
+          (cd "$d" && sha256sum ./*.tar.gz IMAGE_ID.txt SOURCES.txt SIDECAR_SHA256SUMS.txt GHCR_MANIFEST.txt > SHA256SUMS.txt)
+          gh release create "$VERSION" "$d"/* --repo "$GITHUB_REPOSITORY" --target "$NODE_COMMIT" --title "Remnawave X V62 verified node candidate (amd64)" --notes 'Candidate only. Full exact Node-X Dockerfile; native modules and sidecar versions validated, actual fresh mTLS + JWT authorization smoke passed. Existing production/latest unchanged. External olcRTC providers and production gates are not qualified by this check.' --prerelease --latest=false
+          gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" --json url,isPrerelease,tagName,assets
