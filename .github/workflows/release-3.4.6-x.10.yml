@@ -1,0 +1,161 @@
+name: Release node-x 3.4.6-x.10
+on:
+  push:
+    branches:
+      - release/3.4.6-x.10
+    paths:
+      - .github/workflows/release-3.4.6-x.10.yml
+permissions:
+  contents: write
+  packages: write
+concurrency:
+  group: rwx-release-3.4.6-x.10
+  cancel-in-progress: false
+env:
+  VERSION: 3.4.6-x.10
+  IMAGE: ghcr.io/samur005/node-x
+  NODE_COMMIT: 6b828c571577b3fbcb63db682829a05801d9f247
+jobs:
+  build:
+    if: github.repository == 'samur005/node-X' && github.ref == 'refs/heads/release/3.4.6-x.10'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify exact node source
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$NODE_COMMIT"
+          test "$(git diff --name-only "$NODE_COMMIT" HEAD)" = '.github/workflows/release-3.4.6-x.10.yml'
+          test "$(sha256sum package-lock.json | cut -d' ' -f1)" = bb07f3d057c4ad4fde48bffa82c13187aedfe2f53a671f8bbb7e7fbb6cea97bf
+          test -z "$(git ls-remote --tags origin "refs/tags/$VERSION")"
+      - name: Build exact node Dockerfile with all integrations
+        run: |
+          set -euo pipefail
+          docker buildx build --platform "linux/$ARCH" --load -f docker/Dockerfile --build-arg INTEGRATIONS=qwdtt,awg,olcrtc,singbox,mieru --label "org.opencontainers.image.version=$VERSION" --label "org.opencontainers.image.revision=$NODE_COMMIT" -t "$IMAGE:$VERSION" .
+          docker run --rm --entrypoint sh "$IMAGE:$VERSION" -ec 'node --check dist/main.js; cd dist; node -e "for(let n of [\"@kastov/body-parser-with-zstd\",\"lmdb\",\"nftables-napi\",\"msgpackr\",\"sockdestroy\"])require(n)"; for f in xray qwdtt awg olcrtc sing-box mita; do test -x /usr/local/bin/$f; done; /usr/local/bin/xray version | head -1; /usr/local/bin/olcrtc -version | grep -F v0.15.1; /usr/local/bin/sing-box version | grep -F 1.14.7; test -f /usr/local/lib/libcronet.so'
+      - name: Real isolated mTLS and JWT healthcheck on candidate node
+        run: |
+          set -euo pipefail
+          umask 077
+          d="$RUNNER_TEMP/rwx-node-tls"; mkdir -p "$d"; cd "$d"
+          trap 'docker rm -f rwx-v62-node >/dev/null 2>&1 || true; rm -rf "$d"' EXIT
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=rwx-candidate-CA' -keyout ca.key -out ca.crt -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign,cRLSign' >/dev/null 2>&1
+          openssl req -new -newkey rsa:2048 -nodes -subj '/CN=localhost' -keyout node.key -out node.csr >/dev/null 2>&1
+          printf 'subjectAltName=DNS:localhost,IP:127.0.0.1\nextendedKeyUsage=serverAuth\n' > node.ext
+          openssl x509 -req -in node.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 1 -extfile node.ext -out node.crt >/dev/null 2>&1
+          openssl req -new -newkey rsa:2048 -nodes -subj '/CN=rwx-candidate-client' -keyout client.key -out client.csr >/dev/null 2>&1
+          printf 'extendedKeyUsage=clientAuth\n' > client.ext
+          openssl x509 -req -in client.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 1 -extfile client.ext -out client.crt >/dev/null 2>&1
+          openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out jwt.key >/dev/null 2>&1
+          openssl pkey -in jwt.key -pubout -out jwt.pub
+          python3 - <<'PY'
+          import base64,json,subprocess,time
+          from pathlib import Path
+          def b(s):return base64.urlsafe_b64encode(s).rstrip(b'=').decode()
+          def js(o):return json.dumps(o,separators=(',',':')).encode()
+          r={k:Path(v).read_text() for k,v in {'caCertPem':'ca.crt','nodeCertPem':'node.crt','nodeKeyPem':'node.key','jwtPublicKey':'jwt.pub'}.items()}
+          payload=base64.b64encode(js(r)).decode()
+          Path('node.env').write_text('NODE_PORT=2222\nSECRET_KEY='+payload+'\nSNI_VERIFICATION=false\n')
+          msg=(b(js({'alg':'RS256','typ':'JWT'}))+'.'+b(js({'sub':'rwx-candidate-smoke','iat':int(time.time()),'exp':int(time.time())+600}))).encode()
+          sig=subprocess.check_output(['openssl','dgst','-sha256','-sign','jwt.key'],input=msg)
+          Path('token').write_text(msg.decode()+'.'+b(sig))
+          PY
+          if [ ! -c /dev/net/tun ]; then sudo modprobe tun || true; sudo mkdir -p /dev/net; sudo mknod /dev/net/tun c 10 200; sudo chmod 666 /dev/net/tun; fi
+          docker run -d --name rwx-v62-node --env-file node.env --cap-add NET_ADMIN --device /dev/net/tun -p 127.0.0.1:2222:2222 "$IMAGE:$VERSION"
+          token=$(cat token)
+          url=https://localhost:2222/node/xray/healthcheck
+          for i in {1..60}; do if curl -fsS --max-time 3 --cacert ca.crt --cert client.crt --key client.key -H "Authorization: Bearer $token" "$url" > health.json; then break; fi; sleep 2; done
+          jq -e '.response.isAlive == true and (.response.nodeVersion|type=="string")' health.json
+          if curl -fsS --max-time 4 --cacert ca.crt --cert client.crt --key client.key "$url" >/dev/null; then echo 'Missing JWT was accepted'; exit 1; fi
+          if curl -fsS --max-time 4 --cacert ca.crt -H "Authorization: Bearer $token" "$url" >/dev/null; then echo 'Missing client TLS certificate was accepted'; exit 1; fi
+          echo V62_NODE_MTLS_JWT_SMOKE_OK
+      - name: Save verified image and archive
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/arch"; mkdir -p "$d"
+          docker image inspect "$IMAGE:$VERSION" --format '{{.Id}}' > "$d/IMAGE_ID-$ARCH.txt"
+          printf 'node=%s\narch=linux/%s\n' "$NODE_COMMIT" "$ARCH" > "$d/SOURCES-$ARCH.txt"
+          docker run --rm --entrypoint sh "$IMAGE:$VERSION" -ec 'sha256sum /usr/local/bin/xray /usr/local/bin/qwdtt /usr/local/bin/awg /usr/local/bin/olcrtc /usr/local/bin/sing-box /usr/local/bin/mita /usr/local/lib/libcronet.so' > "$d/SIDECAR_SHA256SUMS-$ARCH.txt"
+          docker save "$IMAGE:$VERSION" | gzip -n -1 > "$d/image-$VERSION-linux-$ARCH.tar.gz"
+          gzip -t "$d/image-$VERSION-linux-$ARCH.tar.gz"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: image-${{ matrix.arch }}
+          path: ${{ runner.temp }}/arch/
+          if-no-files-found: error
+          retention-days: 2
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    env:
+      ARCH: ${{ matrix.arch }}
+  publish:
+    needs: build
+    if: github.repository == 'samur005/node-X' && github.ref == 'refs/heads/release/3.4.6-x.10'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: image-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/release
+      - name: Publish multi-arch image and release archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/release"
+          test -z "$(git ls-remote --tags origin "refs/tags/$VERSION")"
+          PUBLISHED=false
+          publish() {
+            printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin || return 1
+            if docker buildx imagetools inspect "$IMAGE:$VERSION" >/dev/null 2>&1; then
+              echo "::error::$IMAGE:$VERSION already exists; refusing to overwrite it."
+              return 1
+            fi
+            local refs=() arch digest
+            for arch in amd64 arm64; do
+              docker load -i "$d/image-$VERSION-linux-$arch.tar.gz" || return 1
+              test "$(docker image inspect "$IMAGE:$VERSION" --format '{{.Id}}')" = "$(cat "$d/IMAGE_ID-$arch.txt")" || return 1
+              docker tag "$IMAGE:$VERSION" "$IMAGE:$VERSION-$arch" || return 1
+              docker push "$IMAGE:$VERSION-$arch" || return 1
+              digest=$(docker image inspect "$IMAGE:$VERSION-$arch" --format '{{range .RepoDigests}}{{println .}}{{end}}' | sed -n "s|^$IMAGE@sha256:||p" | sort -u) || return 1
+              test "${#digest}" = 64 || return 1
+              refs+=("$IMAGE@sha256:$digest")
+            done
+            docker buildx imagetools create -t "$IMAGE:$VERSION" "${refs[@]}" || return 1
+            docker buildx imagetools inspect "$IMAGE:$VERSION" > "$d/GHCR_MANIFEST.txt" || return 1
+            cat "$d/GHCR_MANIFEST.txt"
+            grep -q 'Platform:.*linux/amd64' "$d/GHCR_MANIFEST.txt" || return 1
+            grep -q 'Platform:.*linux/arm64' "$d/GHCR_MANIFEST.txt" || return 1
+          }
+          if publish; then
+            PUBLISHED=true
+          else
+            echo "GHCR publication failed" > "$d/GHCR_MANIFEST.txt"
+          fi
+          cp "$d/IMAGE_ID-amd64.txt" "$d/IMAGE_ID.txt"
+          (cd "$d" && sha256sum ./*.tar.gz *.txt > SHA256SUMS.txt)
+          gh release create "$VERSION" "$d"/* --repo "$GITHUB_REPOSITORY" --target "$NODE_COMMIT" --title "Remnawave X node $VERSION" --notes "Xray starts even when a sidecar fails to sync/start. Multi-arch linux/amd64 and linux/arm64; native modules and mTLS + JWT authorization smoke tested on both architectures. GHCR latest unchanged." --latest=false
+          if [ "$PUBLISHED" != true ]; then
+            echo "::error::Failed to publish $IMAGE:$VERSION to GHCR. The release archives were published to GitHub Releases."
+            exit 1
+          fi
+          docker pull --platform linux/amd64 "$IMAGE:$VERSION"
+          docker run --rm --platform linux/amd64 --entrypoint sh "$IMAGE:$VERSION" -ec 'node --check dist/main.js; grep -R -l "Sidecar sync failed, continuing with Xray" dist >/dev/null; /usr/local/bin/xray version | head -1'
